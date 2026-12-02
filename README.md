@@ -21,7 +21,7 @@
 | **Learned dexterity map** | Gradient-boosted surrogate of IK reachability and Jacobian conditioning picks where to put the workpiece | **11×** better worst-case dexterity; searches 6,000 placements in **5 s** vs ~55 min of brute-force IK |
 | **6-DOF dynamics + fault detection** | Batched Newton–Euler dynamics; momentum observer fused with a learned model of normal behaviour | **100%** of collisions caught in **40 ms** at ≤1% false alarms (AUC 0.978); faulty joint located **96%** of the time |
 | **6-DOF learned control** | Feed-forward learned from one 10 s excitation run, then ES tunes all 12 servo gains | Tool error **2.13 → 0.066 mm (32×)** on unseen arms and trajectories, with **42% less** torque chatter |
-| **Independent validation** | Fault detection rerun on MuJoCo-simulated UR5e arms (published model, unknown per-unit variation), with bootstrap 95% CIs | Every collision and 97% of payload faults caught at 1% false alarms; honest finding that detector gaps shrink on an independent plant |
+| **Independent validation** | Fault detection rerun on 3,640 MuJoCo-simulated UR5e arms (published model, unknown per-unit variation), against physics-free baselines | Physics + learning AUC **0.958** vs **0.91** for a black-box learned model (paired bootstrap, significant); every collision caught at 1% false alarms |
 
 Everything is reproducible from a script, benchmarked on **held-out** data, and covered by unit tests. The tests check the robotics against hand-derived closed forms, and the ML against known answers.
 
@@ -258,28 +258,42 @@ Each simulated arm differs from the published model in ways the controller and d
 - every link's mass and inertia (±3%, for manufacturing and model error);
 - payload (±0.3 kg).
 
-The controller and detectors only know the published model, through MuJoCo's inverse dynamics. The protocol is unchanged: separate calibration arms, a 1% false-alarm target, a Kalman filter retuned on a separate ground-truth fleet. It adds **bootstrap 95% confidence intervals** (1,000 resamples) over 160 fault-free and 320 faulty test arms.
+The controller and detectors only know the published model, through MuJoCo's inverse dynamics.
 
-| Detector, UR5e in MuJoCo | Collision | Payload | Wear | Actuator | AUC [95% CI] | Own-simulator AUC |
-|---|---|---|---|---|---|---|
-| Momentum observer (rigid-body model) | 99% [94%, 100%] | 91% [84%, 96%] | 89% [81%, 96%] | 52% [40%, 66%] | 0.936 [0.912, 0.955] | 0.943 |
-| Inverse-dynamics residual | 99% [95%, 100%] | 94% [86%, 99%] | 92% [82%, 98%] | 52% [41%, 65%] | 0.933 [0.914, 0.952] | 0.957 |
-| Learned observer, Kalman velocity | 100% [100%, 100%] | 98% [92%, 100%] | 78% [65%, 90%] | 56% [42%, 68%] | 0.949 [0.930, 0.967] | 0.960 (no Kalman) |
-| Fused (fleet model) | 100% [100%, 100%] | 98% [92%, 100%] | 86% [75%, 95%] | 57% [45%, 71%] | 0.949 [0.932, 0.966] | 0.966 |
-| **Fused + Kalman velocity** | 100% [100%, 100%] | 98% [92%, 100%] | 91% [82%, 98%] | 60% [49%, 74%] | 0.948 [0.929, 0.967] | 0.978 |
+The protocol is unchanged: separate calibration arms, a 1% false-alarm target, a Kalman filter retuned on a separate ground-truth fleet. There are **3,640 simulated arms** in all: 400 calibration arms, so the 1% threshold rests on 4 runs, not 1–2, and 1,000 fault-free plus 1,600 faulty test arms. Confidence intervals are bootstrap 95% (1,000 resamples). The streaming pipeline keeps memory flat at any fleet size.
+
+**Two physics-free baselines**, of the kinds the data-driven literature uses, show what the physics is worth:
+- **Black-box learned inverse dynamics:** gradient boosting predicts torque from (sin q, cos q, q̇, planned q̈), and the residual raises the alarm.
+- **Isolation Forest:** anomaly scores on raw joint signals.
+
+| Detector, UR5e in MuJoCo | Collision | Payload | Wear | Actuator | AUC [95% CI] |
+|---|---|---|---|---|---|
+| Isolation Forest on raw signals (no physics) | 11% [6%, 16%] | 3% [2%, 5%] | 1% [0%, 2%] | 2% [0%, 4%] | 0.504 [0.483, 0.527] |
+| Black-box learned inverse dynamics (no physics) | 99% [98%, 100%] | 82% [74%, 88%] | 38% [28%, 50%] | 31% [26%, 38%] | 0.914 [0.904, 0.923] |
+| Inverse-dynamics residual | 99% [98%, 100%] | 93% [91%, 96%] | 87% [84%, 91%] | 52% [47%, 57%] | 0.941 [0.932, 0.949] |
+| Momentum observer (rigid-body model) | 98% [97%, 100%] | 92% [90%, 95%] | 88% [84%, 91%] | 60% [53%, 65%] | 0.940 [0.931, 0.949] |
+| Learned observer, Kalman velocity | 100% [100%, 100%] | 98% [96%, 99%] | 80% [75%, 84%] | 58% [53%, 64%] | 0.957 [0.950, 0.965] |
+| Fused (fleet model) | 100% [100%, 100%] | 98% [96%, 99%] | 87% [81%, 90%] | 63% [55%, 68%] | 0.956 [0.947, 0.962] |
+| **Fused + Kalman velocity** | 100% [100%, 100%] | 98% [97%, 100%] | 86% [83%, 90%] | 62% [57%, 67%] | 0.958 [0.951, 0.965] |
 
 <sub>Detection at a matched 1% false-alarm rate on the test arms. AUC is threshold-free.</sub>
 
 ![MuJoCo validation](results/mujoco_fault_detection.png)
 
+**Paired significance:** AUC of the fused Kalman detector minus each alternative, on the same resampled arms, with 95% CIs:
+
+| vs | Isolation Forest | black-box dynamics | ID residual | observer | learned observer (Kalman) | fused (no Kalman) |
+|---|---|---|---|---|---|---|
+| ΔAUC | +0.453 [+0.431, +0.475] | +0.044 [+0.035, +0.053] | +0.017 [+0.012, +0.022] | +0.018 [+0.012, +0.026] | +0.001 [-0.004, +0.007] | +0.002 [-0.000, +0.005] |
+
 What the independent plant says:
 
-- **The method transfers.** On a different arm, engine and friction model, the fused detector catches every collision and 98% of payload faults at 1% false alarms. Diagnosis names the fault 87% of the time.
-- **The margins between detectors shrink, and at this sample size they aren't significant.** All AUCs fall between 0.93 and 0.95, with overlapping 95% intervals. The large gaps seen on the own simulator (0.943 → 0.978) partly reflect how much its plant and nominal model shared.
-- **The Kalman filter's benefit depends on the arm, as the physics predicts.** It helps where the noise floor K·M(q)·σ is high: the heavy ABB-class arm, with large base-joint inertia. The UR5e is much lighter: its predicted noise floor on joints 1–2 is 0.12–0.3 N·m, against 3.3–3.4 N·m for the ABB-class arm, so the plain observer's AUC doesn't move (0.936 → 0.936). The defensible claim is "velocity estimation matters for heavy arms", not "always use a Kalman filter".
-- **Actuator degradation stays the hard class** (~50–60%), because a weakened motor on a lightly loaded joint barely changes the torque balance.
+- **Physics is what makes the detector work.** The black-box learned model reaches AUC 0.91. It catches collisions, but only 38% of wear and 31% of actuator faults: it learns "normal torque for this state" well enough to see a hit, not a slow change. Isolation Forest on raw signals is at chance (AUC 0.50), because faults are swamped by the normal variety of motion. Physics plus learning beats both by a wide, significant margin.
+- **Among the physics-based detectors, the significant gain comes from learning the fleet's normal behaviour on top of the physics.** The fused detector beats the plain momentum observer by +0.018 [+0.012, +0.026] AUC and the ID residual by +0.017 [+0.012, +0.022], intervals clear of zero. Against the learned observer alone it's a statistical tie (+0.001 [-0.004, +0.007]), so fusion's value is in the fault mix, not the AUC: it catches 86% of wear against 80% for the learned observer alone.
+- **The Kalman filter adds nothing on this arm, as the physics predicts.** It helps where the noise floor K·M(q)·σ is high: the heavy ABB-class arm, with large base-joint inertia. The UR5e's predicted floor on joints 1–2 is 0.12–0.3 N·m, against 3.3–3.4 N·m, so the filter's gain is marginal at best (+0.002 [-0.000, +0.005]). The defensible claim is "velocity estimation matters for heavy arms".
+- **Actuator degradation stays the hardest class,** because a weakened motor on a lightly loaded joint barely changes the torque balance. Diagnosis names the fault 85% of the time.
 
-What this means for publication: the next steps are a larger test fleet to resolve differences of ~0.01 AUC, published baselines, and real-robot logs. MuJoCo makes the first cheap (980 arms simulate in 45 s).
+Still needed for publication: published, peer-reviewed detector baselines, and logs from a real arm.
 
 ---
 
@@ -325,5 +339,6 @@ examples/    sample sketch and generated RAPID programs
 - [x] Learned feed-forward and ES-tuned gains on the full 6-DOF arm (32× lower tool error)
 - [x] Interactive browser demo: sketch in, RAPID out
 - [x] Independent validation of fault detection on MuJoCo UR5e arms, with bootstrap confidence intervals
-- [ ] Larger MuJoCo test fleet (resolve ~0.01 AUC differences), published baselines, real-robot logs
+- [x] Larger MuJoCo fleet with physics-free baselines and paired significance tests
+- [ ] Published detector baselines and real-robot logs
 - [ ] Run the generated RAPID modules on a RobotStudio virtual controller
