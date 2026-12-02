@@ -2,7 +2,7 @@
 
 **A learning brain for a 6-DOF industrial arm.** It combines classical robotics (kinematics, computed-torque control, Routh–Hurwitz stability) with machine learning that makes the arm faster to solve, more robust to model error, and able to draw whatever you hand it.
 
-![tests](https://img.shields.io/badge/tests-96%20passing-2a78d6) ![python](https://img.shields.io/badge/python-3.11%2B-2a78d6) ![deps](https://img.shields.io/badge/stack-NumPy%20·%20SciPy%20·%20scikit--learn%20·%20OpenCV-8a8984)
+![tests](https://img.shields.io/badge/tests-102%20passing-2a78d6) ![python](https://img.shields.io/badge/python-3.11%2B-2a78d6) ![deps](https://img.shields.io/badge/stack-NumPy%20·%20SciPy%20·%20scikit--learn%20·%20OpenCV-8a8984)
 
 **▶ [Try it live in your browser](https://blessedefe4real.github.io/SynapseArm/)**. Draw or stamp shapes and text, watch the arm replay the job in 3D, and copy the RAPID module. Source: [`docs/`](docs/).
 
@@ -21,6 +21,7 @@
 | **Learned dexterity map** | Gradient-boosted surrogate of IK reachability and Jacobian conditioning picks where to put the workpiece | **11×** better worst-case dexterity; searches 6,000 placements in **5 s** vs ~55 min of brute-force IK |
 | **6-DOF dynamics + fault detection** | Batched Newton–Euler dynamics; momentum observer fused with a learned model of normal behaviour | **100%** of collisions caught in **40 ms** at ≤1% false alarms (AUC 0.978); faulty joint located **96%** of the time |
 | **6-DOF learned control** | Feed-forward learned from one 10 s excitation run, then ES tunes all 12 servo gains | Tool error **2.13 → 0.066 mm (32×)** on unseen arms and trajectories, with **42% less** torque chatter |
+| **Independent validation** | Fault detection rerun on MuJoCo-simulated UR5e arms (published model, unknown per-unit variation), with bootstrap 95% CIs | Every collision and 97% of payload faults caught at 1% false alarms; honest finding that detector gaps shrink on an independent plant |
 
 Everything is reproducible from a script, benchmarked on **held-out** data, and covered by unit tests. The tests check the robotics against hand-derived closed forms, and the ML against known answers.
 
@@ -54,7 +55,7 @@ flowchart LR
 
 ```bash
 pip install -r requirements.txt
-pytest                                                  # 96 tests, ~5 min
+pytest                                                  # 102 tests, ~5 min
 
 python scripts/draw.py "draw a 7-pointed star 60 mm"    # -> results/drawing.{mod,png,json}
 python scripts/draw.py "write 'Hello robot' 25 mm"
@@ -70,6 +71,7 @@ python scripts/learn_dynamics.py        # ~2 min      GP dynamics learning
 python scripts/train_dexterity_map.py   # ~4 min      learned dexterity map + placement demo
 python scripts/fault_detection.py       # ~40 min     fleet simulation, fault detection + diagnosis
 python scripts/arm_learning.py          # ~8 min      6-DOF learned feed-forward + ES gain tuning
+python scripts/mujoco_fault_detection.py  # ~6 min    independent validation on MuJoCo UR5e arms
 python scripts/plot_workspace.py        #             reachable workspace, coloured by manipulability
 ```
 
@@ -246,6 +248,39 @@ A related physics check in the tests: each faulty arm is compared with its fault
 - **ES-tuned gains halve it again, to 0.066 mm (32× overall), with 42% less torque chatter.** ES raised stiffness on the big joints (kp 1677, 883, 808, 907, 1495, 526) and cut damping where velocity noise was costing chatter (kd 17, 23, 24, 77, 38, 23). That's why it even beats perfect-model feed-forward on factory gains (0.087 mm), whose remaining error is noise-driven jitter.
 - **A bug this caught.** The first "perfect model" baseline did *worse* than the learned model. The cause was a payload term with shape (N,) multiplied against (steps, N, 6), which NumPy silently broadcast along the joint axis. It's fixed, and the oracle now tracks to 0.05 mrad; a test pins it.
 
+## 9 · Independent validation: UR5e in MuJoCo
+
+Everything in §7 came from a plant built on this project's own Newton–Euler code, the same model the detectors use. A reviewer would rightly call that circular. `ml/mujoco_fleet.py` reruns the fault-detection study with the plant simulated by **MuJoCo**, an independent physics engine with its own integrator, constraint-based dry friction and armature. It runs the **UR5e model from MuJoCo Menagerie**, with Universal Robots' published inertial parameters (vendored as a dynamics-only model in `third_party/ur5e`, BSD licence).
+
+Each simulated arm differs from the published model in ways the controller and detectors never see:
+- joint damping and dry friction (±30%);
+- armature (±20%);
+- every link's mass and inertia (±3%, for manufacturing and model error);
+- payload (±0.3 kg).
+
+The controller and detectors only know the published model, through MuJoCo's inverse dynamics. The protocol is unchanged: separate calibration arms, a 1% false-alarm target, a Kalman filter retuned on a separate ground-truth fleet. It adds **bootstrap 95% confidence intervals** (1,000 resamples) over 160 fault-free and 320 faulty test arms.
+
+| Detector, UR5e in MuJoCo | Collision | Payload | Wear | Actuator | AUC [95% CI] | Own-simulator AUC |
+|---|---|---|---|---|---|---|
+| Momentum observer (rigid-body model) | 99% [94%, 100%] | 91% [84%, 96%] | 89% [81%, 96%] | 52% [40%, 66%] | 0.936 [0.912, 0.955] | 0.943 |
+| Inverse-dynamics residual | 99% [95%, 100%] | 94% [86%, 99%] | 92% [82%, 98%] | 52% [41%, 65%] | 0.933 [0.914, 0.952] | 0.957 |
+| Learned observer, Kalman velocity | 100% [100%, 100%] | 98% [92%, 100%] | 78% [65%, 90%] | 56% [42%, 68%] | 0.949 [0.930, 0.967] | 0.960 (no Kalman) |
+| Fused (fleet model) | 100% [100%, 100%] | 98% [92%, 100%] | 86% [75%, 95%] | 57% [45%, 71%] | 0.949 [0.932, 0.966] | 0.966 |
+| **Fused + Kalman velocity** | 100% [100%, 100%] | 98% [92%, 100%] | 91% [82%, 98%] | 60% [49%, 74%] | 0.948 [0.929, 0.967] | 0.978 |
+
+<sub>Detection at a matched 1% false-alarm rate on the test arms. AUC is threshold-free.</sub>
+
+![MuJoCo validation](results/mujoco_fault_detection.png)
+
+What the independent plant says:
+
+- **The method transfers.** On a different arm, engine and friction model, the fused detector catches every collision and 98% of payload faults at 1% false alarms. Diagnosis names the fault 87% of the time.
+- **The margins between detectors shrink, and at this sample size they aren't significant.** All AUCs fall between 0.93 and 0.95, with overlapping 95% intervals. The large gaps seen on the own simulator (0.943 → 0.978) partly reflect how much its plant and nominal model shared.
+- **The Kalman filter's benefit depends on the arm, as the physics predicts.** It helps where the noise floor K·M(q)·σ is high: the heavy ABB-class arm, with large base-joint inertia. The UR5e is much lighter: its predicted noise floor on joints 1–2 is 0.12–0.3 N·m, against 3.3–3.4 N·m for the ABB-class arm, so the plain observer's AUC doesn't move (0.936 → 0.936). The defensible claim is "velocity estimation matters for heavy arms", not "always use a Kalman filter".
+- **Actuator degradation stays the hard class** (~50–60%), because a weakened motor on a lightly loaded joint barely changes the torque balance.
+
+What this means for publication: the next steps are a larger test fleet to resolve differences of ~0.01 AUC, published baselines, and real-robot logs. MuJoCo makes the first cheap (980 arms simulate in 45 s).
+
 ---
 
 ## Repository layout
@@ -253,12 +288,13 @@ A related physics check in the tests: each faulty arm is compared with its fault
 ```
 robotics/    kinematics.py (D-H, FK, Jacobian, DLS IK, analytic wrist-centre IK), workspace.py, control.py
 robotics/    dynamics.py (batched recursive Newton–Euler, armature, friction)
+third_party/ ur5e/: dynamics-only UR5e model from MuJoCo Menagerie (BSD), for the independent validation
 ml/          neural_ik.py · bayes_opt.py · controller_tuning.py · rl_policy.py · gp_dynamics.py
-             dexterity.py · fault_detection.py · arm_learning.py
+             dexterity.py · fault_detection.py · arm_learning.py · mujoco_fleet.py
 pathgen/     llm.py · sources.py · optimize.py · reach.py · rapid.py · pipeline.py
 docs/        browser demo: index.html + core.js (JS port, tested against Python)
 scripts/     one entry point per experiment (all reproducible, fixed seeds)
-tests/       96 pytest tests (GitHub Actions on every push)
+tests/       102 pytest tests (GitHub Actions on every push)
 models/      neural IK, ES policy, dexterity map, fault residual + diagnosis models
 results/     benchmark JSON + figures
 examples/    sample sketch and generated RAPID programs
@@ -270,7 +306,7 @@ examples/    sample sketch and generated RAPID programs
 - **Honest baselines.** Every learned method is compared with a reasonable classical one on the same data: DLS IK, a textbook computed-torque design, random search, a black-box GP, and a perfect-model oracle.
 - **Held-out evaluation.** Controllers are tuned on 24 plants and scored on 200 different ones. The dynamics model is trained on one trajectory and scored on another.
 - **Dynamics.** Link inertias are modelled as rods along the D-H segments, with IRB-class masses, a 2 kg payload and armature inertia. They're plausible values, not a datasheet; swapping in identified parameters changes numbers, not code.
-- **Simulation-only.** Results come from simulated plants with noise, saturation and model error. They have not been run on hardware.
+- **Simulation-only.** Results come from simulated plants with noise, saturation and model error, with the fault-detection study checked on an independent engine (MuJoCo, §9). None of it has been run on hardware yet.
 
 ## Roadmap
 
@@ -283,8 +319,11 @@ examples/    sample sketch and generated RAPID programs
 - [x] 6-DOF rigid-body dynamics (batched Newton–Euler)
 - [x] Collision & fault detection + diagnosis on joint torques
 - [x] Natural-language requests via Claude (tool use, validated plans)
-- [x] Per-unit calibration: tried, measured, doesn't help (noise floor, see §7)
+- [x] Per-unit calibration on ordinary moves: tried, measured, doesn't help (noise floor, see §7)
 - [x] Kalman velocity estimation: lower noise floor, better wear and actuator detection
 - [x] Per-unit calibration from excitation runs: better separation (AUC 0.992); at a strict 1% budget the uncalibrated Kalman detector still wins
 - [x] Learned feed-forward and ES-tuned gains on the full 6-DOF arm (32× lower tool error)
 - [x] Interactive browser demo: sketch in, RAPID out
+- [x] Independent validation of fault detection on MuJoCo UR5e arms, with bootstrap confidence intervals
+- [ ] Larger MuJoCo test fleet (resolve ~0.01 AUC differences), published baselines, real-robot logs
+- [ ] Run the generated RAPID modules on a RobotStudio virtual controller

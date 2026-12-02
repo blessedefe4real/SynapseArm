@@ -6,5 +6,6 @@ joblib>=1.4
 opencv-python-headless>=4.10
 scikit-image>=0.24
 pytest>=8
+mujoco>=4.0          # independent physics engine for the UR5e validation (ml/mujoco_fleet.py)
 # optional: natural-language planning with Claude (pathgen/llm.py)
 # anthropic>=0.40

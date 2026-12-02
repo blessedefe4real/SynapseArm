@@ -1,0 +1,497 @@
+{
+  "plant": "MuJoCo UR5e (Menagerie), per-unit damping/friction/armature/mass/payload variation",
+  "kalman_sigma_a": [
+    0.3,
+    0.3,
+    0.3,
+    0.3,
+    0.3,
+    0.3
+  ],
+  "false_alarm_target": 0.01,
+  "bootstrap": 1000,
+  "detectors": {
+    "naive": {
+      "false_alarm_rate_test": 0.00625,
+      "auc": 0.9333984375,
+      "per_fault": {
+        "collision": {
+          "detection_rate": 0.9875,
+          "median_delay_ms": 46.263620559936044
+        },
+        "payload": {
+          "detection_rate": 0.9375,
+          "median_delay_ms": 47.50796774490129
+        },
+        "wear": {
+          "detection_rate": 0.9125,
+          "median_delay_ms": 54.12788853089601
+        },
+        "actuator": {
+          "detection_rate": 0.525,
+          "median_delay_ms": 86.22089478971162
+        }
+      },
+      "matched_1pct": {
+        "collision": 0.9875,
+        "payload": 0.9375,
+        "wear": 0.925,
+        "actuator": 0.525
+      },
+      "matched_1pct_ci95": {
+        "collision": [
+          0.95,
+          1.0
+        ],
+        "payload": [
+          0.8625,
+          0.9875
+        ],
+        "wear": [
+          0.825,
+          0.975
+        ],
+        "actuator": [
+          0.4125,
+          0.65
+        ]
+      },
+      "auc_ci95": [
+        0.9137021484375,
+        0.95244580078125
+      ]
+    },
+    "observer": {
+      "false_alarm_rate_test": 0.00625,
+      "auc": 0.93564453125,
+      "per_fault": {
+        "collision": {
+          "detection_rate": 0.975,
+          "median_delay_ms": 44.070737435107254
+        },
+        "payload": {
+          "detection_rate": 0.8875,
+          "median_delay_ms": 54.61614645721946
+        },
+        "wear": {
+          "detection_rate": 0.8625,
+          "median_delay_ms": 66.9948701469587
+        },
+        "actuator": {
+          "detection_rate": 0.4875,
+          "median_delay_ms": 106.85981924365362
+        }
+      },
+      "matched_1pct": {
+        "collision": 0.9875,
+        "payload": 0.9125,
+        "wear": 0.8875,
+        "actuator": 0.525
+      },
+      "matched_1pct_ci95": {
+        "collision": [
+          0.9375,
+          1.0
+        ],
+        "payload": [
+          0.8375,
+          0.9625
+        ],
+        "wear": [
+          0.8125,
+          0.9625
+        ],
+        "actuator": [
+          0.4,
+          0.6625
+        ]
+      },
+      "auc_ci95": [
+        0.9123369140625001,
+        0.9551801757812499
+      ]
+    },
+    "learned": {
+      "false_alarm_rate_test": 0.03125,
+      "auc": 0.9358398437500001,
+      "per_fault": {
+        "collision": {
+          "detection_rate": 1.0,
+          "median_delay_ms": 38.94987735160971
+        },
+        "payload": {
+          "detection_rate": 0.9625,
+          "median_delay_ms": 39.37217829166295
+        },
+        "wear": {
+          "detection_rate": 0.7625,
+          "median_delay_ms": 93.86472111775657
+        },
+        "actuator": {
+          "detection_rate": 0.55,
+          "median_delay_ms": 52.52543827703926
+        }
+      },
+      "matched_1pct": {
+        "collision": 1.0,
+        "payload": 0.9625,
+        "wear": 0.675,
+        "actuator": 0.5
+      },
+      "matched_1pct_ci95": {
+        "collision": [
+          1.0,
+          1.0
+        ],
+        "payload": [
+          0.9,
+          1.0
+        ],
+        "wear": [
+          0.5496875000000001,
+          0.85
+        ],
+        "actuator": [
+          0.3875,
+          0.6375
+        ]
+      },
+      "auc_ci95": [
+        0.9147021484374999,
+        0.956896484375
+      ]
+    },
+    "naive_kf": {
+      "false_alarm_rate_test": 0.00625,
+      "auc": 0.9333007812499999,
+      "per_fault": {
+        "collision": {
+          "detection_rate": 0.9875,
+          "median_delay_ms": 46.263620559936044
+        },
+        "payload": {
+          "detection_rate": 0.9375,
+          "median_delay_ms": 47.50796774490129
+        },
+        "wear": {
+          "detection_rate": 0.9125,
+          "median_delay_ms": 54.12788853089601
+        },
+        "actuator": {
+          "detection_rate": 0.525,
+          "median_delay_ms": 86.22089478971162
+        }
+      },
+      "matched_1pct": {
+        "collision": 0.9875,
+        "payload": 0.9375,
+        "wear": 0.925,
+        "actuator": 0.525
+      },
+      "matched_1pct_ci95": {
+        "collision": [
+          0.95,
+          1.0
+        ],
+        "payload": [
+          0.8625,
+          0.9875
+        ],
+        "wear": [
+          0.825,
+          0.975
+        ],
+        "actuator": [
+          0.4125,
+          0.65
+        ]
+      },
+      "auc_ci95": [
+        0.9090361328125001,
+        0.95595751953125
+      ]
+    },
+    "observer_kf": {
+      "false_alarm_rate_test": 0.00625,
+      "auc": 0.9364648437499999,
+      "per_fault": {
+        "collision": {
+          "detection_rate": 0.975,
+          "median_delay_ms": 46.383120193110415
+        },
+        "payload": {
+          "detection_rate": 0.8875,
+          "median_delay_ms": 48.912220725156
+        },
+        "wear": {
+          "detection_rate": 0.875,
+          "median_delay_ms": 50.37387561023099
+        },
+        "actuator": {
+          "detection_rate": 0.4875,
+          "median_delay_ms": 97.04769786513667
+        }
+      },
+      "matched_1pct": {
+        "collision": 0.9875,
+        "payload": 0.9125,
+        "wear": 0.9,
+        "actuator": 0.5125
+      },
+      "matched_1pct_ci95": {
+        "collision": [
+          0.9375,
+          1.0
+        ],
+        "payload": [
+          0.85,
+          0.975
+        ],
+        "wear": [
+          0.825,
+          0.9625
+        ],
+        "actuator": [
+          0.4,
+          0.65
+        ]
+      },
+      "auc_ci95": [
+        0.9158037109374999,
+        0.9549033203125
+      ]
+    },
+    "learned_kf": {
+      "false_alarm_rate_test": 0.00625,
+      "auc": 0.94876953125,
+      "per_fault": {
+        "collision": {
+          "detection_rate": 1.0,
+          "median_delay_ms": 42.42725147345894
+        },
+        "payload": {
+          "detection_rate": 0.975,
+          "median_delay_ms": 47.047622027887925
+        },
+        "wear": {
+          "detection_rate": 0.775,
+          "median_delay_ms": 60.64076540593044
+        },
+        "actuator": {
+          "detection_rate": 0.55,
+          "median_delay_ms": 61.120798373730636
+        }
+      },
+      "matched_1pct": {
+        "collision": 1.0,
+        "payload": 0.975,
+        "wear": 0.775,
+        "actuator": 0.5625
+      },
+      "matched_1pct_ci95": {
+        "collision": [
+          1.0,
+          1.0
+        ],
+        "payload": [
+          0.925,
+          1.0
+        ],
+        "wear": [
+          0.65,
+          0.9
+        ],
+        "actuator": [
+          0.425,
+          0.675
+        ]
+      },
+      "auc_ci95": [
+        0.9301943359375,
+        0.9667817382812499
+      ]
+    },
+    "fused": {
+      "false_alarm_rate_test": 0.025,
+      "auc": 0.9491406249999998,
+      "per_fault": {
+        "collision": {
+          "detection_rate": 1.0,
+          "median_delay_ms": 38.92578186374362
+        },
+        "payload": {
+          "detection_rate": 0.975,
+          "median_delay_ms": 41.14238143454951
+        },
+        "wear": {
+          "detection_rate": 0.9,
+          "median_delay_ms": 54.907671843363204
+        },
+        "actuator": {
+          "detection_rate": 0.625,
+          "median_delay_ms": 54.757956204964486
+        }
+      },
+      "matched_1pct": {
+        "collision": 1.0,
+        "payload": 0.975,
+        "wear": 0.8625,
+        "actuator": 0.575
+      },
+      "matched_1pct_ci95": {
+        "collision": [
+          1.0,
+          1.0
+        ],
+        "payload": [
+          0.925,
+          1.0
+        ],
+        "wear": [
+          0.75,
+          0.95
+        ],
+        "actuator": [
+          0.45,
+          0.7125
+        ]
+      },
+      "auc_ci95": [
+        0.9315878906249999,
+        0.9660537109375
+      ]
+    },
+    "fused_kf": {
+      "false_alarm_rate_test": 0.0125,
+      "auc": 0.948125,
+      "per_fault": {
+        "collision": {
+          "detection_rate": 1.0,
+          "median_delay_ms": 41.126212197642786
+        },
+        "payload": {
+          "detection_rate": 0.9625,
+          "median_delay_ms": 42.94169943791637
+        },
+        "wear": {
+          "detection_rate": 0.9,
+          "median_delay_ms": 58.28123853735035
+        },
+        "actuator": {
+          "detection_rate": 0.6,
+          "median_delay_ms": 57.485550687921496
+        }
+      },
+      "matched_1pct": {
+        "collision": 1.0,
+        "payload": 0.975,
+        "wear": 0.9125,
+        "actuator": 0.6
+      },
+      "matched_1pct_ci95": {
+        "collision": [
+          1.0,
+          1.0
+        ],
+        "payload": [
+          0.925,
+          1.0
+        ],
+        "wear": [
+          0.825,
+          0.975
+        ],
+        "actuator": [
+          0.4875,
+          0.7375
+        ]
+      },
+      "auc_ci95": [
+        0.9287963867187501,
+        0.9671552734375
+      ]
+    }
+  },
+  "diagnosis": {
+    "accuracy": 0.8736462093862816,
+    "labels": [
+      "collision",
+      "payload",
+      "wear",
+      "actuator"
+    ],
+    "confusion_matrix": [
+      [
+        80,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        74,
+        2,
+        1
+      ],
+      [
+        0,
+        0,
+        62,
+        10
+      ],
+      [
+        0,
+        0,
+        22,
+        26
+      ]
+    ]
+  },
+  "own_simulator_reference": {
+    "naive": {
+      "auc": 0.9573875000000001,
+      "matched_1pct": {
+        "collision": 1.0,
+        "payload": 0.97,
+        "wear": 0.83,
+        "actuator": 0.57
+      }
+    },
+    "observer": {
+      "auc": 0.9430875,
+      "matched_1pct": {
+        "collision": 1.0,
+        "payload": 0.97,
+        "wear": 0.75,
+        "actuator": 0.63
+      }
+    },
+    "learned": {
+      "auc": 0.9600875,
+      "matched_1pct": {
+        "collision": 1.0,
+        "payload": 1.0,
+        "wear": 0.69,
+        "actuator": 0.64
+      }
+    },
+    "fused": {
+      "auc": 0.9660625,
+      "matched_1pct": {
+        "collision": 1.0,
+        "payload": 1.0,
+        "wear": 0.85,
+        "actuator": 0.67
+      }
+    },
+    "fused_kf": {
+      "auc": 0.9782375,
+      "matched_1pct": {
+        "collision": 1.0,
+        "payload": 1.0,
+        "wear": 0.89,
+        "actuator": 0.76
+      }
+    }
+  }
+}
