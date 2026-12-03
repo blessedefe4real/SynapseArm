@@ -21,7 +21,7 @@
 | **Learned dexterity map** | Gradient-boosted surrogate of IK reachability and Jacobian conditioning picks where to put the workpiece | **11×** better worst-case dexterity; searches 6,000 placements in **5 s** vs ~55 min of brute-force IK |
 | **6-DOF dynamics + fault detection** | Batched Newton–Euler dynamics; momentum observer fused with a learned model of normal behaviour | **100%** of collisions caught in **40 ms** at ≤1% false alarms (AUC 0.978); faulty joint located **96%** of the time |
 | **6-DOF learned control** | Feed-forward learned from one 10 s excitation run, then ES tunes all 12 servo gains | Tool error **2.13 → 0.066 mm (32×)** on unseen arms and trajectories, with **42% less** torque chatter |
-| **Independent validation** | Fault detection rerun on 3,640 MuJoCo-simulated UR5e arms (published model, unknown per-unit variation), against physics-free baselines | Physics + learning AUC **0.958** vs **0.91** for a black-box learned model (paired bootstrap, significant); every collision caught at 1% false alarms |
+| **Independent validation** | Fault detection rerun on ~4,300 MuJoCo-simulated UR5e arms (published model, unknown per-unit variation), against physics-free and supervised deep-learning baselines | Physics + learning AUC **0.956**, vs **0.91** for a black-box learned model and **0.80** for a CollisionNet-style CNN trained on labelled faults (paired bootstrap, significant); every collision caught at 1% false alarms |
 
 Everything is reproducible from a script, benchmarked on **held-out** data, and covered by unit tests. The tests check the robotics against hand-derived closed forms, and the ML against known answers.
 
@@ -71,7 +71,7 @@ python scripts/learn_dynamics.py        # ~2 min      GP dynamics learning
 python scripts/train_dexterity_map.py   # ~4 min      learned dexterity map + placement demo
 python scripts/fault_detection.py       # ~40 min     fleet simulation, fault detection + diagnosis
 python scripts/arm_learning.py          # ~8 min      6-DOF learned feed-forward + ES gain tuning
-python scripts/mujoco_fault_detection.py  # ~6 min    independent validation on MuJoCo UR5e arms
+python scripts/mujoco_fault_detection.py  # ~1 h, 2 cores: independent validation on MuJoCo UR5e arms (CollisionNet baselines need PyTorch CPU)
 python scripts/plot_workspace.py        #             reachable workspace, coloured by manipulability
 ```
 
@@ -260,21 +260,24 @@ Each simulated arm differs from the published model in ways the controller and d
 
 The controller and detectors only know the published model, through MuJoCo's inverse dynamics.
 
-The protocol is unchanged: separate calibration arms, a 1% false-alarm target, a Kalman filter retuned on a separate ground-truth fleet. There are **3,640 simulated arms** in all: 400 calibration arms, so the 1% threshold rests on 4 runs, not 1–2, and 1,000 fault-free plus 1,600 faulty test arms. Confidence intervals are bootstrap 95% (1,000 resamples). The streaming pipeline keeps memory flat at any fleet size.
+The protocol is unchanged: separate calibration arms, a 1% false-alarm target, a Kalman filter retuned on a separate ground-truth fleet. There are about **4,300 simulated arms** in all: 400 calibration arms, so the 1% threshold rests on 4 runs, not 1–2, and 1,000 fault-free plus 1,600 faulty test arms. Every set has its own seeds, checked disjoint at start-up, so no arm used for fitting, scaling or thresholds reappears in test. (An earlier version reused 400 calibration seeds in the test set; fixing it moved the fused AUC from 0.958 to 0.956.) Confidence intervals are bootstrap 95% (1,000 resamples). The streaming pipeline keeps memory flat at any fleet size.
 
-**Two physics-free baselines**, of the kinds the data-driven literature uses, show what the physics is worth:
+**Physics-free baselines**, of the kinds the data-driven literature uses, show what the physics is worth:
 - **Black-box learned inverse dynamics:** gradient boosting predicts torque from (sin q, cos q, q̇, planned q̈), and the residual raises the alarm.
 - **Isolation Forest:** anomaly scores on raw joint signals.
+- **CollisionNet-style CNN** (`ml/collisionnet.py`), after Heo et al., *IEEE RA-L* 2019: a causal, dilated 1D CNN on raw joint torque, position and velocity, trained **supervised** on labelled faults. It also gets the planned trajectory and tracking error, which only helps it. Two versions: trained on 160 labelled collision arms plus 200 normal arms, as published; and trained on 160 labelled arms of *every* fault type, an upper bound that needs fault data the physics detectors never see. Training length is a fixed 3,000 gradient steps. A pilot showed that an under-trained network sits at chance, so the budget is generous. Channel widths are reduced (32–64) to train on a CPU.
 
 | Detector, UR5e in MuJoCo | Collision | Payload | Wear | Actuator | AUC [95% CI] |
 |---|---|---|---|---|---|
 | Isolation Forest on raw signals (no physics) | 11% [6%, 16%] | 3% [2%, 5%] | 1% [0%, 2%] | 2% [0%, 4%] | 0.504 [0.483, 0.527] |
+| CollisionNet-style CNN, trained on labelled collisions (no physics) | 83% [79%, 87%] | 36% [30%, 41%] | 2% [0%, 3%] | 2% [1%, 5%] | 0.675 [0.655, 0.696] |
+| CollisionNet-style CNN, trained on labelled examples of every fault (no physics) | 74% [70%, 80%] | 77% [72%, 84%] | 5% [2%, 10%] | 15% [11%, 21%] | 0.795 [0.778, 0.813] |
 | Black-box learned inverse dynamics (no physics) | 99% [98%, 100%] | 82% [74%, 88%] | 38% [28%, 50%] | 31% [26%, 38%] | 0.914 [0.904, 0.923] |
 | Inverse-dynamics residual | 99% [98%, 100%] | 93% [91%, 96%] | 87% [84%, 91%] | 52% [47%, 57%] | 0.941 [0.932, 0.949] |
 | Momentum observer (rigid-body model) | 98% [97%, 100%] | 92% [90%, 95%] | 88% [84%, 91%] | 60% [53%, 65%] | 0.940 [0.931, 0.949] |
 | Learned observer, Kalman velocity | 100% [100%, 100%] | 98% [96%, 99%] | 80% [75%, 84%] | 58% [53%, 64%] | 0.957 [0.950, 0.965] |
-| Fused (fleet model) | 100% [100%, 100%] | 98% [96%, 99%] | 87% [81%, 90%] | 63% [55%, 68%] | 0.956 [0.947, 0.962] |
-| **Fused + Kalman velocity** | 100% [100%, 100%] | 98% [97%, 100%] | 86% [83%, 90%] | 62% [57%, 67%] | 0.958 [0.951, 0.965] |
+| Fused (fleet model) | 100% [100%, 100%] | 98% [96%, 99%] | 87% [83%, 90%] | 62% [55%, 67%] | 0.955 [0.947, 0.963] |
+| **Fused + Kalman velocity** | 100% [100%, 100%] | 98% [96%, 99%] | 88% [84%, 91%] | 61% [56%, 66%] | 0.956 [0.948, 0.964] |
 
 <sub>Detection at a matched 1% false-alarm rate on the test arms. AUC is threshold-free.</sub>
 
@@ -282,18 +285,18 @@ The protocol is unchanged: separate calibration arms, a 1% false-alarm target, a
 
 **Paired significance:** AUC of the fused Kalman detector minus each alternative, on the same resampled arms, with 95% CIs:
 
-| vs | Isolation Forest | black-box dynamics | ID residual | observer | learned observer (Kalman) | fused (no Kalman) |
-|---|---|---|---|---|---|---|
-| ΔAUC | +0.453 [+0.431, +0.475] | +0.044 [+0.035, +0.053] | +0.017 [+0.012, +0.022] | +0.018 [+0.012, +0.026] | +0.001 [-0.004, +0.007] | +0.002 [-0.000, +0.005] |
+| vs | Isolation Forest | CollisionNet (collisions) | CollisionNet (all faults) | black-box dynamics | ID residual | observer | learned observer (Kalman) | fused (no Kalman) |
+|---|---|---|---|---|---|---|---|---|
+| ΔAUC | +0.451 [+0.428, +0.477] | +0.281 [+0.261, +0.302] | +0.161 [+0.143, +0.176] | +0.042 [+0.032, +0.052] | +0.015 [+0.010, +0.019] | +0.016 [+0.010, +0.022] | -0.001 [-0.008, +0.005] | +0.000 [-0.002, +0.003] |
 
 What the independent plant says:
 
-- **Physics is what makes the detector work.** The black-box learned model reaches AUC 0.91. It catches collisions, but only 38% of wear and 31% of actuator faults: it learns "normal torque for this state" well enough to see a hit, not a slow change. Isolation Forest on raw signals is at chance (AUC 0.50), because faults are swamped by the normal variety of motion. Physics plus learning beats both by a wide, significant margin.
-- **Among the physics-based detectors, the significant gain comes from learning the fleet's normal behaviour on top of the physics.** The fused detector beats the plain momentum observer by +0.018 [+0.012, +0.026] AUC and the ID residual by +0.017 [+0.012, +0.022], intervals clear of zero. Against the learned observer alone it's a statistical tie (+0.001 [-0.004, +0.007]), so fusion's value is in the fault mix, not the AUC: it catches 86% of wear against 80% for the learned observer alone.
-- **The Kalman filter adds nothing on this arm, as the physics predicts.** It helps where the noise floor K·M(q)·σ is high: the heavy ABB-class arm, with large base-joint inertia. The UR5e's predicted floor on joints 1–2 is 0.12–0.3 N·m, against 3.3–3.4 N·m, so the filter's gain is marginal at best (+0.002 [-0.000, +0.005]). The defensible claim is "velocity estimation matters for heavy arms".
+- **Physics is what makes the detector work, even against supervised deep learning.** The CollisionNet-style network does what it was built for: it catches 83% of collisions at 1% false alarms, against 100% here, with a median delay of 60 ms against 43 ms. It misses the slow faults (2% of wear, 2% of actuator). Trained on labelled examples of every fault type it reaches AUC 0.80 against 0.956, although this detector never sees a fault during training. Learning "normal" from raw signals across arms that all differ needs far more data than learning only what the physics leaves unexplained. The black-box learned model reaches AUC 0.91. It catches collisions, but only 38% of wear and 31% of actuator faults: it learns "normal torque for this state" well enough to see a hit, not a slow change. Isolation Forest on raw signals is at chance (AUC 0.50), because faults are swamped by the normal variety of motion. Physics plus learning beats both by a wide, significant margin.
+- **Among the physics-based detectors, the significant gain comes from learning the fleet's normal behaviour on top of the physics.** The fused detector beats the plain momentum observer by +0.016 [+0.010, +0.022] AUC and the ID residual by +0.015 [+0.010, +0.019], intervals clear of zero. Against the learned observer alone it's a statistical tie (−0.001 [−0.008, +0.005]), so fusion's value is in the fault mix, not the AUC: it catches 88% of wear against 80% for the learned observer alone.
+- **The Kalman filter adds nothing on this arm, as the physics predicts.** It helps where the noise floor K·M(q)·σ is high: the heavy ABB-class arm, with large base-joint inertia. The UR5e's predicted floor on joints 1–2 is 0.12–0.3 N·m, against 3.3–3.4 N·m, so the filter's gain is nil here (+0.000 [−0.002, +0.003]). The defensible claim is "velocity estimation matters for heavy arms".
 - **Actuator degradation stays the hardest class,** because a weakened motor on a lightly loaded joint barely changes the torque balance. Diagnosis names the fault 85% of the time.
 
-Still needed for publication: published, peer-reviewed detector baselines, and logs from a real arm.
+Still needed for publication: logs from a real arm, and a second robot geometry.
 
 ---
 
@@ -304,7 +307,7 @@ robotics/    kinematics.py (D-H, FK, Jacobian, DLS IK, analytic wrist-centre IK)
 robotics/    dynamics.py (batched recursive Newton–Euler, armature, friction)
 third_party/ ur5e/: dynamics-only UR5e model from MuJoCo Menagerie (BSD), for the independent validation
 ml/          neural_ik.py · bayes_opt.py · controller_tuning.py · rl_policy.py · gp_dynamics.py
-             dexterity.py · fault_detection.py · arm_learning.py · mujoco_fleet.py
+             dexterity.py · fault_detection.py · arm_learning.py · mujoco_fleet.py · collisionnet.py
 pathgen/     llm.py · sources.py · optimize.py · reach.py · rapid.py · pipeline.py
 docs/        browser demo: index.html + core.js (JS port, tested against Python)
 scripts/     one entry point per experiment (all reproducible, fixed seeds)
@@ -340,5 +343,6 @@ examples/    sample sketch and generated RAPID programs
 - [x] Interactive browser demo: sketch in, RAPID out
 - [x] Independent validation of fault detection on MuJoCo UR5e arms, with bootstrap confidence intervals
 - [x] Larger MuJoCo fleet with physics-free baselines and paired significance tests
-- [ ] Published detector baselines and real-robot logs
+- [x] Published learned baseline (CollisionNet-style CNN, supervised) on the same arms; calibration/test seed overlap fixed
+- [ ] Real-robot logs and a second robot geometry
 - [ ] Run the generated RAPID modules on a RobotStudio virtual controller

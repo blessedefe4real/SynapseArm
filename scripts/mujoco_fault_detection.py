@@ -13,8 +13,18 @@ know. Adds two physics-free baselines from the data-driven literature and bootst
             (sin q, cos q, q_dot, planned q_ddot); the residual tau - prediction raises the alarm
   iforest   Isolation Forest anomaly score on raw joint signals (q, q_dot, tau, planned q_ddot)
 
+and a supervised deep-learning baseline from the collision-detection literature:
+
+  collisionnet      CollisionNet-style causal dilated CNN (Heo et al., RA-L 2019) on raw joint
+                    torque, position and velocity, trained on labelled collisions, as published
+  collisionnet_all  the same network trained on labelled examples of all four fault types: an
+                    upper bound for a supervised detector, which needs fault data the others never see
+
 Streaming: arms are simulated, filtered and scored in chunks, keeping only per-run statistics, so
 memory stays flat however many arms are evaluated.
+
+Every set of arms has its own seeds: no arm used for fitting, scaling or thresholds reappears in test.
+The CollisionNet baselines need PyTorch (CPU build is enough); without it they are skipped.
 
 Writes results/mujoco_fault_detection.json and results/mujoco_fault_detection.png.
 """
@@ -39,6 +49,7 @@ warnings.filterwarnings("ignore")
 from ml.fault_detection import (DT, FAULTS, LearnedResidual, debounce, diagnosis_features, kalman_velocity,  # noqa: E402
                                 momentum_observer, naive_residual, residual_features, score_series)
 from ml.mujoco_fleet import MujocoDynamics, simulate_ur_fleet  # noqa: E402
+from ml import collisionnet as cn  # noqa: E402
 
 FA = 0.01
 BOOT = 1000
@@ -47,9 +58,27 @@ OUT = ROOT / "results" / "mujoco_fault_detection.json"
 SCALE = 0.2 if "--small" in sys.argv else 1.0
 SIZES = {k: max(8, int(v * SCALE)) for k, v in
          {"train_normal": 200, "val_normal": 200, "cal_normal": 400, "diag_per_fault": 60,
-          "test_normal": 1000, "test_per_fault": 400}.items()}
+          "test_normal": 1000, "test_per_fault": 400, "cn_train_per_fault": 160}.items()}
 PHYS = ["naive", "observer", "learned", "naive_kf", "observer_kf", "learned_kf"]
-BASELINES = ["blackbox", "iforest"]
+BASELINES = ["blackbox", "iforest"] + (["collisionnet", "collisionnet_all"] if cn.torch is not None else [])
+# Chunk seeds per set (each chunk adds k = 0, 200, ...; unit parameters use seed + 10,000). Ranges are disjoint.
+SEED = {"tune": 900, "train": 1000, "val": 2000, "diag": 3000, "test": 4000, "cn_train": 8000, "cal": 20000}
+
+
+def _seeds_used():
+    n = {"tune": 16, "train": SIZES["train_normal"], "val": SIZES["val_normal"], "diag": 4 * SIZES["diag_per_fault"],
+         "test": SIZES["test_normal"] + 4 * SIZES["test_per_fault"], "cn_train": 4 * SIZES["cn_train_per_fault"],
+         "cal": SIZES["cal_normal"]}
+    single = {"tune", "train"}   # simulated in one call, not in chunks
+    out = {}
+    for name, base in SEED.items():
+        ks = [0] if name in single else range(0, n[name], CHUNK)
+        out[name] = {base + k for k in ks} | {base + k + 10_000 for k in ks}
+    return out
+
+
+_used = _seeds_used()
+assert all(not (_used[a] & _used[b]) for a in _used for b in _used if a < b), "seed ranges overlap between sets"
 FUSIONS = {"fused": ("learned", "naive"), "fused_kf": ("learned_kf", "naive_kf")}
 
 
@@ -72,7 +101,7 @@ def run_benchmark():
     dyn = MujocoDynamics()
 
     # -------------------------------------------------------------- Kalman filter tuned for this arm
-    tune = simulate_ur_fleet(16, seed=900)
+    tune = simulate_ur_fleet(16, seed=SEED["tune"])
     grid = [0.03, 0.1, 0.3, 1.0, 3.0]
     rmse = np.array([np.sqrt(((kalman_velocity(tune, s).qd - tune.qd_true)[100:] ** 2).mean((0, 1))) for s in grid])
     sigma_a = np.array(grid)[rmse.argmin(0)]
@@ -80,7 +109,7 @@ def run_benchmark():
     print(f"Kalman sigma_a {sigma_a}")
 
     # -------------------------------------------------------------- fit learned models on fault-free arms
-    train = simulate_ur_fleet(SIZES["train_normal"], seed=1000)
+    train = simulate_ur_fleet(SIZES["train_normal"], seed=SEED["train"])
     train_kf = kf(train)
     learned = LearnedResidual().fit(residual_features(train), momentum_observer(train, dyn))
     learned_kf = LearnedResidual().fit(residual_features(train_kf), momentum_observer(train_kf, dyn))
@@ -93,6 +122,19 @@ def run_benchmark():
     mu, sd = Xi.mean(0), Xi.std(0) + 1e-9
     iforest = IsolationForest(n_estimators=200, max_samples=4096, random_state=0).fit(
         ((Xi - mu) / sd)[rng.choice(len(Xi), min(200_000, len(Xi)), replace=False)])
+    nets = {}
+    if cn.torch is not None:   # supervised baseline: normal training arms + labelled fault arms
+        cn_runs = list(chunks([f for f in FAULTS for _ in range(SIZES["cn_train_per_fault"])], SEED["cn_train"]))
+        Xf = np.concatenate([cn.features(r) for r in cn_runs], 1)
+        yf = np.concatenate([cn.labels(r) for r in cn_runs], 1)
+        ff = np.concatenate([r.fault for r in cn_runs])
+        Xn, yn = cn.features(train), cn.labels(train)
+        coll = ff == "collision"
+        for name, keep in (("collisionnet", coll), ("collisionnet_all", np.ones_like(coll))):
+            X_, y_ = np.concatenate([Xn, Xf[:, keep]], 1), np.concatenate([yn, yf[:, keep]], 1)
+            nets[name] = cn.CollisionNet(steps=3000).fit(X_, y_)
+            print(f"  {name}: {X_.shape[1]} training arms, val loss {nets[name].val_loss:.4f} at {time.time() - t0:.0f} s")
+        del cn_runs, Xf, yf, Xn, yn, X_, y_
     del train, train_kf, X, Y, Xi
     print(f"models fitted at {time.time() - t0:.0f} s")
 
@@ -109,11 +151,13 @@ def run_benchmark():
         kern = np.ones(13) / 13                                                          # 25 ms moving average
         a = np.apply_along_axis(lambda v: np.convolve(v, kern, mode="same"), 0, a)
         r["iforest"] = (a - np.median(a))[..., None]
+        for name, net in nets.items():
+            r[name] = net.residual(run)
         return r
 
     # -------------------------------------------------------------- scales from validation arms
     val = {d: [] for d in PHYS + BASELINES}
-    for run in chunks(["none"] * SIZES["val_normal"], 2000):
+    for run in chunks(["none"] * SIZES["val_normal"], SEED["val"]):
         for d, v in residuals(run).items():
             val[d].append(np.abs(v[100:]).reshape(-1, v.shape[-1]))
     scale = {d: np.percentile(np.concatenate(v), 99, axis=0) for d, v in val.items()}
@@ -125,7 +169,7 @@ def run_benchmark():
 
     # -------------------------------------------------------------- thresholds from calibration arms
     cal = {d: [] for d in PHYS + BASELINES}
-    for run in chunks(["none"] * SIZES["cal_normal"], 5000):
+    for run in chunks(["none"] * SIZES["cal_normal"], SEED["cal"]):
         for d, s in scores(run).items():
             cal[d].append(s.max(0))
     cal = {d: np.concatenate(v) for d, v in cal.items()}
@@ -153,7 +197,7 @@ def run_benchmark():
 
     # -------------------------------------------------------------- diagnosis training arms
     diag_X, diag_y = [], []
-    for run in chunks([f for f in FAULTS for _ in range(SIZES["diag_per_fault"])], 3000):
+    for run in chunks([f for f in FAULTS for _ in range(SIZES["diag_per_fault"])], SEED["diag"]):
         stats, _ = per_run(run)
         first = stats["fused_kf"][1]
         hit = first >= 0
@@ -171,7 +215,7 @@ def run_benchmark():
     labels = [labels[i] for i in order]
     T = {d: {"max": [], "first": []} for d in PHYS + BASELINES + list(FUSIONS)}
     fault, onset, preds = [], [], []
-    for run in chunks(labels, 4000):
+    for run in chunks(labels, SEED["test"]):
         stats, _ = per_run(run)
         for d, (m, f) in stats.items():
             T[d]["max"].append(m)
@@ -229,7 +273,7 @@ def run_benchmark():
         results["detectors"][d] = row
     # paired bootstrap: is fused_kf really better than each alternative? (same resampled arms)
     paired = {}
-    for d in ("observer", "naive", "learned_kf", "blackbox", "iforest", "fused"):
+    for d in ("observer", "naive", "learned_kf", "blackbox", "iforest", "fused") + tuple(n for n in BASELINES if n.startswith("collisionnet")):
         diffs = []
         for b in range(300):
             bp = brng.integers(0, (~normal).sum(), (~normal).sum())
@@ -261,7 +305,7 @@ results = json.loads(OUT.read_text()) if "--plot-only" in sys.argv else run_benc
 FAULTS = results["diagnosis"]["labels"]
 
 # ------------------------------------------------------------------ figure
-BLUE, ORANGE, GRAY, AQUA, PURPLE = "#2a78d6", "#eb6834", "#8a8984", "#1baf7a", "#8b5cf6"
+BLUE, ORANGE, GRAY, AQUA, PURPLE, GOLD = "#2a78d6", "#eb6834", "#8a8984", "#1baf7a", "#8b5cf6", "#c99400"
 INK, INK2, GRID, BG = "#0b0b0b", "#52514e", "#e4e3de", "#fcfcfb"
 plt.rcParams.update({"font.size": 10, "axes.edgecolor": GRID, "axes.labelcolor": INK2, "xtick.color": INK2,
                      "ytick.color": INK2, "axes.spines.top": False, "axes.spines.right": False,
@@ -271,13 +315,15 @@ for a in ax:
     a.set_facecolor(BG)
 SHOW = [("iforest", PURPLE, "Isolation Forest (no physics)"), ("blackbox", AQUA, "Black-box learned dynamics"),
         ("observer", ORANGE, "Momentum observer"), ("fused_kf", BLUE, "Fused + Kalman (physics + learning)")]
+if "collisionnet_all" in results["detectors"]:
+    SHOW.insert(2, ("collisionnet_all", GOLD, "CollisionNet-style CNN (supervised, all faults)"))
 xx = np.arange(len(FAULTS))
-w = 0.2
+w = 0.8 / len(SHOW)
 for k, (d, col, lab) in enumerate(SHOW):
     v = np.array([results["detectors"][d]["matched_1pct"][f] for f in FAULTS])
     lo = np.array([results["detectors"][d]["matched_1pct_ci95"][f][0] for f in FAULTS])
     hi = np.array([results["detectors"][d]["matched_1pct_ci95"][f][1] for f in FAULTS])
-    ax[0].bar(xx + (k - 1.5) * w, v, width=w * 0.92, color=col, label=lab, edgecolor=BG, lw=1,
+    ax[0].bar(xx + (k - (len(SHOW) - 1) / 2) * w, v, width=w * 0.92, color=col, label=lab, edgecolor=BG, lw=1,
               yerr=[v - lo, hi - v], error_kw={"ecolor": INK2, "lw": 1, "capsize": 2})
 ax[0].set_xticks(xx, FAULTS)
 n_test = results.get("sizes", {}).get("test_normal", "?")
@@ -285,12 +331,16 @@ ax[0].set(title=f"MuJoCo UR5e fleet: detection at matched 1% false alarms", ylab
           ylim=(0, 1.38))
 ax[0].set_yticks([0, 0.2, 0.4, 0.6, 0.8, 1.0])
 ax[0].yaxis.set_major_formatter(matplotlib.ticker.PercentFormatter(1.0))
-ax[0].legend(frameon=False, fontsize=8, loc="upper center", ncol=4)
+ax[0].legend(frameon=False, fontsize=8, loc="upper center", ncol=3)
 ax[0].grid(axis="y", color=GRID)
 
 names = ["iforest", "blackbox", "naive", "observer", "learned", "fused", "fused_kf"]
 labels = ["Isolation Forest", "black-box\ndynamics", "ID residual", "observer", "learned\nobserver", "fused",
           "fused +\nKalman"]
+for d, lab in (("collisionnet_all", "CollisionNet\n(all faults)"), ("collisionnet", "CollisionNet\n(collisions)")):
+    if d in results["detectors"]:
+        names.insert(2, d)
+        labels.insert(2, lab)
 yy = np.arange(len(names))
 own_auc = [results["own_simulator_reference"].get(d, {}).get("auc", np.nan) for d in names]
 mj = [results["detectors"][d] for d in names]

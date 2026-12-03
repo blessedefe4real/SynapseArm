@@ -9,3 +9,5 @@ pytest>=8
 mujoco>=4.0          # independent physics engine for the UR5e validation (ml/mujoco_fleet.py)
 # optional: natural-language planning with Claude (pathgen/llm.py)
 # anthropic>=0.40
+# optional: torch (CPU build) for the CollisionNet baseline in scripts/mujoco_fault_detection.py
+#   pip install torch --index-url https://download.pytorch.org/whl/cpu
