@@ -53,3 +53,16 @@ def test_feature_channels():
     run = _Run(T=50, N=2)
     assert cn.features(run, plan=False).shape == (50, 2, 18)
     assert cn.features(run).shape == (50, 2, 42)
+
+
+def test_observer_lstm_learns_a_smooth_function_of_state():
+    from ml import observer_lstm as ol
+    rng = np.random.default_rng(0)
+    run = _Run(T=800, N=6)
+    run.qd = np.cumsum(rng.normal(0, 0.05, run.qd.shape), 0)          # smooth velocities
+    run.q = np.cumsum(run.qd, 0) * 0.002
+    target = (0.5 * np.tanh(run.qd / 0.02) + 0.3 * run.qd).astype(np.float32)   # friction-like
+    m = ol.ObserverLSTM(steps=300, crop=200, batch=8, threads=1).fit(ol.features(run), target)
+    pred = m.predict(ol.features(run))
+    assert pred.shape == target.shape
+    assert np.sqrt(((pred - target)[100:] ** 2).mean()) < 0.5 * target[100:].std()

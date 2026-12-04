@@ -21,6 +21,11 @@ and a supervised deep-learning baseline from the collision-detection literature:
   collisionnet_all  the same network trained on labelled examples of all four fault types: an
                     upper bound for a supervised detector, which needs fault data the others never see
 
+and the closest published alternative to the learned residual model:
+
+  lstm_kf           an LSTM learns the observer's normal output from fault-free arms and is
+                    subtracted from it (Lim, Kim, Park, ICRA 2021), on Kalman-filtered signals
+
 Streaming: arms are simulated, filtered and scored in chunks, keeping only per-run statistics, so
 memory stays flat however many arms are evaluated.
 
@@ -51,6 +56,7 @@ from ml.fault_detection import (DT, FAULTS, LearnedResidual, debounce, diagnosis
                                 momentum_observer, naive_residual, residual_features, score_series)
 from ml.mujoco_fleet import ROBOTS, MujocoDynamics, simulate_ur_fleet  # noqa: E402
 from ml import collisionnet as cn  # noqa: E402
+from ml import observer_lstm as olstm  # noqa: E402
 
 FA = 0.01
 BOOT = 1000
@@ -65,7 +71,7 @@ SIZES = {k: max(8, int(v * SCALE)) for k, v in
          {"train_normal": 200, "val_normal": 200, "cal_normal": 400, "diag_per_fault": 60,
           "test_normal": 1000, "test_per_fault": 400, "cn_train_per_fault": 160}.items()}
 PHYS = ["naive", "observer", "learned", "naive_kf", "observer_kf", "learned_kf"]
-BASELINES = ["blackbox", "iforest"] + (["collisionnet", "collisionnet_all"] if cn.torch is not None else [])
+BASELINES = ["blackbox", "iforest"] + (["collisionnet", "collisionnet_all", "lstm_kf"] if cn.torch is not None else [])
 # Chunk seeds per set (each chunk adds k = 0, 200, ...; unit parameters use seed + 10,000). Ranges are disjoint.
 SEED = {"tune": 900, "train": 1000, "val": 2000, "diag": 3000, "test": 4000, "cn_train": 8000, "cal": 20000}
 
@@ -117,7 +123,13 @@ def run_benchmark():
     train = simulate_ur_fleet(SIZES["train_normal"], seed=SEED["train"], robot=ROBOT)
     train_kf = kf(train)
     learned = LearnedResidual().fit(residual_features(train), momentum_observer(train, dyn))
-    learned_kf = LearnedResidual().fit(residual_features(train_kf), momentum_observer(train_kf, dyn))
+    obs_train_kf = momentum_observer(train_kf, dyn)
+    learned_kf = LearnedResidual().fit(residual_features(train_kf), obs_train_kf)
+    lstm_kf = None
+    if olstm.torch is not None:
+        lstm_kf = olstm.ObserverLSTM(steps=3000).fit(olstm.features(train_kf), obs_train_kf)
+        print(f"  lstm_kf: val loss {lstm_kf.val_loss:.4f} at {time.time() - t0:.0f} s")
+    del obs_train_kf
     rng = np.random.default_rng(0)
     X, Y = bb_features(train)[100:].reshape(-1, 4 * D), train.tau[100:].reshape(-1, D)
     idx = rng.choice(len(X), min(300_000, len(X)), replace=False)
@@ -149,6 +161,8 @@ def run_benchmark():
              "naive_kf": naive_residual(k, dyn), "observer_kf": momentum_observer(k, dyn)}
         r["learned"] = r["observer"] - learned.predict(residual_features(run))
         r["learned_kf"] = r["observer_kf"] - learned_kf.predict(residual_features(k))
+        if lstm_kf is not None:
+            r["lstm_kf"] = r["observer_kf"] - lstm_kf.predict(olstm.features(k))
         f = bb_features(run)
         pred = np.stack([m.predict(f.reshape(-1, 4 * D)) for m in blackbox], -1).reshape(run.tau.shape)
         r["blackbox"] = run.tau - pred
@@ -279,7 +293,7 @@ def run_benchmark():
         results["detectors"][d] = row
     # paired bootstrap: is fused_kf really better than each alternative? (same resampled arms)
     paired = {}
-    for d in ("observer", "naive", "learned_kf", "blackbox", "iforest", "fused") + tuple(n for n in BASELINES if n.startswith("collisionnet")):
+    for d in ("observer", "naive", "learned_kf", "blackbox", "iforest", "fused") + tuple(n for n in BASELINES if n.startswith(("collisionnet", "lstm"))):
         diffs = []
         for b in range(300):
             bp = brng.integers(0, (~normal).sum(), (~normal).sum())
@@ -348,6 +362,9 @@ for d, lab in (("collisionnet_all", "CollisionNet\n(all faults)"), ("collisionne
     if d in results["detectors"]:
         names.insert(2, d)
         labels.insert(2, lab)
+if "lstm_kf" in results["detectors"]:
+    names.insert(names.index("learned") + 1, "lstm_kf")
+    labels.insert(names.index("lstm_kf"), "LSTM observer\n(Lim et al.)")
 yy = np.arange(len(names))
 own_auc = [results.get("own_simulator_reference", {}).get(d, {}).get("auc", np.nan) for d in names]
 mj = [results["detectors"][d] for d in names]

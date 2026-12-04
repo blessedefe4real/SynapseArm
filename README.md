@@ -267,6 +267,7 @@ The protocol is unchanged: separate calibration arms, a 1% false-alarm target, a
 **Physics-free baselines**, of the kinds the data-driven literature uses, show what the physics is worth:
 - **Black-box learned inverse dynamics:** gradient boosting predicts torque from (sin q, cos q, q̇, planned q̈), and the residual raises the alarm.
 - **Isolation Forest:** anomaly scores on raw joint signals.
+- **LSTM observer residual** (`ml/observer_lstm.py`), after Lim, Kim, Park, *ICRA* 2021: not physics-free, but the closest published version of this project's learned residual. An LSTM learns the observer's output on fault-free arms and is subtracted from it. It runs causally over each run at 500 Hz (the paper slides a 1 s window at 100 Hz), and gets the same inputs as the gradient-boosted model, including the friction-shaped tanh(q̇/0.02), which a validation-arm sweep showed cuts its error by ~30%.
 - **CollisionNet-style CNN** (`ml/collisionnet.py`), after Heo et al., *IEEE RA-L* 2019: a causal, dilated 1D CNN on raw joint torque, position and velocity, trained **supervised** on labelled faults. It also gets the planned trajectory and tracking error, which only helps it. Two versions: trained on 160 labelled collision arms plus 200 normal arms, as published; and trained on 160 labelled arms of *every* fault type, an upper bound that needs fault data the physics detectors never see. Training length is a fixed 3,000 gradient steps. A pilot showed that an under-trained network sits at chance, so the budget is generous. Channel widths are reduced (32–64) to train on a CPU.
 
 | Detector, UR5e in MuJoCo | Collision | Payload | Wear | Actuator | AUC [95% CI] |
@@ -277,9 +278,10 @@ The protocol is unchanged: separate calibration arms, a 1% false-alarm target, a
 | Black-box learned inverse dynamics (no physics) | 99% [98%, 100%] | 82% [74%, 88%] | 38% [28%, 50%] | 31% [26%, 38%] | 0.914 [0.904, 0.923] |
 | Inverse-dynamics residual | 99% [98%, 100%] | 93% [91%, 96%] | 87% [84%, 91%] | 52% [47%, 57%] | 0.941 [0.932, 0.949] |
 | Momentum observer (rigid-body model) | 98% [97%, 100%] | 92% [90%, 95%] | 88% [84%, 91%] | 60% [53%, 65%] | 0.940 [0.931, 0.949] |
+| LSTM observer residual (Lim et al. 2021 style), Kalman velocity | 100% [98%, 100%] | 78% [68%, 87%] | 26% [15%, 36%] | 32% [26%, 38%] | 0.911 [0.899, 0.921] |
 | Learned observer, Kalman velocity | 100% [100%, 100%] | 98% [96%, 99%] | 80% [75%, 84%] | 58% [53%, 64%] | 0.957 [0.950, 0.965] |
-| Fused (fleet model) | 100% [100%, 100%] | 98% [96%, 99%] | 87% [83%, 90%] | 62% [55%, 67%] | 0.955 [0.947, 0.963] |
-| **Fused + Kalman velocity** | 100% [100%, 100%] | 98% [96%, 99%] | 88% [84%, 91%] | 61% [56%, 66%] | 0.956 [0.948, 0.964] |
+| Fused (fleet model) | 100% [100%, 100%] | 98% [96%, 99%] | 87% [83%, 90%] | 62% [55%, 67%] | 0.955 [0.948, 0.964] |
+| **Fused + Kalman velocity** | 100% [100%, 100%] | 98% [96%, 99%] | 88% [84%, 91%] | 61% [56%, 66%] | 0.956 [0.948, 0.963] |
 
 <sub>Detection at a matched 1% false-alarm rate on the test arms. AUC is threshold-free.</sub>
 
@@ -287,14 +289,15 @@ The protocol is unchanged: separate calibration arms, a 1% false-alarm target, a
 
 **Paired significance:** AUC of the fused Kalman detector minus each alternative, on the same resampled arms, with 95% CIs:
 
-| vs | Isolation Forest | CollisionNet (collisions) | CollisionNet (all faults) | black-box dynamics | ID residual | observer | learned observer (Kalman) | fused (no Kalman) |
-|---|---|---|---|---|---|---|---|---|
-| ΔAUC | +0.451 [+0.428, +0.477] | +0.281 [+0.261, +0.302] | +0.161 [+0.143, +0.176] | +0.042 [+0.032, +0.052] | +0.015 [+0.010, +0.019] | +0.016 [+0.010, +0.022] | -0.001 [-0.008, +0.005] | +0.000 [-0.002, +0.003] |
+| vs | Isolation Forest | CollisionNet (collisions) | CollisionNet (all faults) | black-box dynamics | LSTM observer (Lim et al.) | ID residual | observer | learned observer (Kalman) | fused (no Kalman) |
+|---|---|---|---|---|---|---|---|---|---|
+| ΔAUC | +0.451 [+0.429, +0.474] | +0.280 [+0.259, +0.301] | +0.161 [+0.145, +0.179] | +0.041 [+0.033, +0.051] | +0.045 [+0.036, +0.055] | +0.015 [+0.011, +0.019] | +0.016 [+0.010, +0.023] | -0.001 [-0.008, +0.005] | +0.000 [-0.002, +0.003] |
 
 What the independent plant says:
 
 - **Physics is what makes the detector work, even against supervised deep learning.** The CollisionNet-style network does what it was built for: it catches 83% of collisions at 1% false alarms, against 100% here, with a median delay of 60 ms against 43 ms. It misses the slow faults (2% of wear, 2% of actuator). Trained on labelled examples of every fault type it reaches AUC 0.80 against 0.956, although this detector never sees a fault during training. Learning "normal" from raw signals across arms that all differ needs far more data than learning only what the physics leaves unexplained. The black-box learned model reaches AUC 0.91. It catches collisions, but only 38% of wear and 31% of actuator faults: it learns "normal torque for this state" well enough to see a hit, not a slow change. Isolation Forest on raw signals is at chance (AUC 0.50), because faults are swamped by the normal variety of motion. Physics plus learning beats both by a wide, significant margin.
-- **Among the physics-based detectors, the significant gain comes from learning the fleet's normal behaviour on top of the physics.** The fused detector beats the plain momentum observer by +0.016 [+0.010, +0.022] AUC and the ID residual by +0.015 [+0.010, +0.019], intervals clear of zero. Against the learned observer alone it's a statistical tie (−0.001 [−0.008, +0.005]), so fusion's value is in the fault mix, not the AUC: it catches 88% of wear against 80% for the learned observer alone.
+- **The closest published alternative, an LSTM that learns the observer's normal output (after Lim, Kim, Park, ICRA 2021), detects *worse* than the plain observer** (AUC 0.911 against 0.940; fused + Kalman is +0.045 [+0.036, +0.055] ahead of it; the same happens on the Panda, §10). It was tuned on validation arms and given the same inputs as the gradient-boosted model. It explains the normal residual nearly as well (RMS 0.93 against 0.73 N·m on fresh arms), but a diagnostic run shows two costs. Its errors on normal arms have heavier tails: the 99th percentile of the normal-run maximum is 2.28 against 1.86, which raises the 1% threshold. And its memory partly absorbs slow faults: after an actuator fault the affected joint's residual rises 2.5× with the LSTM against 3.6×. Together these explain the direction of the gap, not obviously its full size for wear (26% against 80% detected). For detection, a memoryless model of normal torque works better here than a sequence model.
+- **Among the physics-based detectors, the significant gain comes from learning the fleet's normal behaviour on top of the physics.** The fused detector beats the plain momentum observer by +0.016 [+0.010, +0.023] AUC and the ID residual by +0.015 [+0.011, +0.019], intervals clear of zero. Against the learned observer alone it's a statistical tie (−0.001 [−0.008, +0.005]), so fusion's value is in the fault mix, not the AUC: it catches 88% of wear against 80% for the learned observer alone.
 - **The Kalman filter adds nothing on this arm, as the physics predicts.** It helps where the noise floor K·M(q)·σ is high: the heavy ABB-class arm, with large base-joint inertia. The UR5e's predicted floor on joints 1–2 is 0.12–0.3 N·m, against 3.3–3.4 N·m, so the filter's gain is nil here (+0.000 [−0.002, +0.003]). The defensible claim on this arm alone was "velocity estimation matters for heavy arms"; the Panda (§10) narrows it.
 - **Actuator degradation stays the hardest class,** because a weakened motor on a lightly loaded joint barely changes the torque balance. Diagnosis names the fault 85% of the time.
 
@@ -312,22 +315,24 @@ Does the result transfer to a very different arm? `--robot panda` reruns §9 unc
 | CollisionNet-style CNN, all faults (no physics) | 94% [90%, 96%] | 93% [88%, 96%] | 5% [2%, 7%] | 36% [30%, 41%] | 0.828 [0.811, 0.843] |
 | Inverse-dynamics residual | 100% [100%, 100%] | 100% [100%, 100%] | 4% [2%, 7%] | 55% [50%, 60%] | 0.882 [0.870, 0.894] |
 | Momentum observer (rigid-body model) | 100% [100%, 100%] | 100% [100%, 100%] | 22% [18%, 29%] | 61% [56%, 66%] | 0.898 [0.888, 0.909] |
+| LSTM observer residual (Lim et al. 2021 style), Kalman velocity | 100% [100%, 100%] | 100% [99%, 100%] | 7% [5%, 13%] | 52% [48%, 60%] | 0.869 [0.855, 0.880] |
 | Learned observer | 100% [100%, 100%] | 100% [99%, 100%] | 18% [11%, 22%] | 59% [51%, 64%] | 0.877 [0.864, 0.889] |
 | Learned observer, Kalman velocity | 100% [100%, 100%] | 100% [99%, 100%] | 28% [24%, 34%] | 68% [61%, 73%] | 0.899 [0.889, 0.910] |
-| Fused (fleet model) | 100% [100%, 100%] | 100% [100%, 100%] | 15% [10%, 21%] | 57% [52%, 64%] | 0.888 [0.876, 0.900] |
-| **Fused + Kalman velocity** | 100% [100%, 100%] | 100% [100%, 100%] | 24% [19%, 28%] | 61% [56%, 67%] | 0.904 [0.893, 0.916] |
+| Fused (fleet model) | 100% [100%, 100%] | 100% [100%, 100%] | 15% [10%, 21%] | 57% [52%, 64%] | 0.888 [0.875, 0.899] |
+| **Fused + Kalman velocity** | 100% [100%, 100%] | 100% [100%, 100%] | 24% [19%, 28%] | 61% [56%, 67%] | 0.904 [0.892, 0.918] |
 
 <sub>Detection at a matched 1% false-alarm rate on 2,600 held-out test arms. AUC is threshold-free.</sub>
 
 ![MuJoCo Panda validation](results/mujoco_fault_detection_panda.png)
 
-**Paired ΔAUC, fused + Kalman minus each alternative:** observer +0.006 [-0.004, +0.015], learned observer (Kalman) +0.006 [-0.000, +0.012], ID residual +0.022 [+0.017, +0.027], fused without Kalman +0.016 [+0.010, +0.024], CollisionNet (all faults) +0.076 [+0.062, +0.092], CollisionNet (collisions) +0.123 [+0.105, +0.143], black-box dynamics +0.143 [+0.127, +0.160], Isolation Forest +0.413 [+0.388, +0.439].
+**Paired ΔAUC, fused + Kalman minus each alternative:** observer +0.006 [-0.002, +0.013], learned observer (Kalman) +0.006 [-0.001, +0.013], ID residual +0.022 [+0.017, +0.027], fused without Kalman +0.016 [+0.009, +0.023], LSTM observer residual (Lim et al. style) +0.035 [+0.023, +0.048], CollisionNet (all faults) +0.077 [+0.062, +0.091], CollisionNet (collisions) +0.124 [+0.109, +0.142], black-box dynamics +0.142 [+0.127, +0.160], Isolation Forest +0.413 [+0.386, +0.439].
 
 What the second arm says:
 
-- **Physics beats every learning-only detector again, by a wide margin.** The best of them, CollisionNet trained on labelled examples of every fault, is +0.076 [+0.062, +0.092] AUC behind. CollisionNet does well on collisions here (99% caught), but not on slow faults.
-- **The learned layer adds little on this arm.** Against the plain observer the fused detector is +0.006 [-0.004, +0.015], not significant; on the UR5e it was +0.016, significant. That is what the method predicts: the learned model covers what the rigid-body model leaves out, mostly friction, and the Panda has little friction to leave out. The honest general claim is "physics first; learning pays where unmodelled torques are large".
+- **Physics beats every learning-only detector again, by a wide margin.** The best of them, CollisionNet trained on labelled examples of every fault, is +0.077 [+0.062, +0.091] AUC behind. CollisionNet does well on collisions here (99% caught), but not on slow faults.
+- **The learned layer adds little on this arm.** Against the plain observer the fused detector is +0.006 [-0.002, +0.013], not significant; on the UR5e it was +0.016, significant. That is what the method predicts: the learned model covers what the rigid-body model leaves out, mostly friction, and the Panda has little friction to leave out. The honest general claim is "physics first; learning pays where unmodelled torques are large".
 - **Velocity filtering matters on the Panda,** which narrows §9's "heavy arms only" claim. Without the Kalman filter the learned and fused detectors fall *below* the plain observer, because the learned model's prediction amplifies velocity noise. Filtering gains the fused detector +0.016 [+0.010, +0.024] AUC. The mechanism is a hypothesis, not yet tested.
+- **The LSTM observer residual again falls below the plain observer** (AUC 0.869 against 0.898), so that finding holds on both robots.
 - **Wear is nearly invisible on this arm** (24% detected): doubling a dry friction of 0.3–0.6 N·m adds less than the torque noise. Actuator degradation stays near 60%, as on the UR5e. Diagnosis names the fault 89% of the time.
 - **Calibration transfer is imperfect:** the threshold fixed on calibration arms gives 1.8% false alarms on the test arms, against the 1% target (0.3% on the UR5e). Comparisons use the matched operating point, which is unaffected, but a deployment would need a larger calibration fleet or a margin.
 
@@ -340,7 +345,7 @@ robotics/    kinematics.py (D-H, FK, Jacobian, DLS IK, analytic wrist-centre IK)
 robotics/    dynamics.py (batched recursive Newton–Euler, armature, friction)
 third_party/ ur5e/, panda/: dynamics-only UR5e (BSD) and Franka Panda (Apache-2.0) models from MuJoCo Menagerie, for the independent validation
 ml/          neural_ik.py · bayes_opt.py · controller_tuning.py · rl_policy.py · gp_dynamics.py
-             dexterity.py · fault_detection.py · arm_learning.py · mujoco_fleet.py · collisionnet.py
+             dexterity.py · fault_detection.py · arm_learning.py · mujoco_fleet.py · collisionnet.py · observer_lstm.py
 pathgen/     llm.py · sources.py · optimize.py · reach.py · rapid.py · pipeline.py
 docs/        browser demo: index.html + core.js (JS port, tested against Python)
 scripts/     one entry point per experiment (all reproducible, fixed seeds)
@@ -378,5 +383,6 @@ examples/    sample sketch and generated RAPID programs
 - [x] Larger MuJoCo fleet with physics-free baselines and paired significance tests
 - [x] Published learned baseline (CollisionNet-style CNN, supervised) on the same arms; calibration/test seed overlap fixed
 - [x] Second geometry: the 7-DOF Franka Panda in MuJoCo (§10)
+- [x] Closest published learned-residual method (LSTM on the observer, after Lim et al. 2021) as a baseline on both robots
 - [ ] Real-robot logs
 - [ ] Run the generated RAPID modules on a RobotStudio virtual controller
