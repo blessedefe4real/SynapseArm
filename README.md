@@ -74,6 +74,7 @@ python scripts/fault_detection.py       # ~40 min     fleet simulation, fault de
 python scripts/arm_learning.py          # ~8 min      6-DOF learned feed-forward + ES gain tuning
 python scripts/mujoco_fault_detection.py  # ~1 h, 2 cores: independent validation on MuJoCo UR5e arms (CollisionNet baselines need PyTorch CPU)
 python scripts/mujoco_fault_detection.py --robot panda  # ~1 h: the same study on the 7-DOF Franka Panda
+python scripts/mujoco_fault_detection.py --strict [--robot panda]  # ~2 h each: 6,000 fault-free test arms, budgets down to 0.1% per run
 python scripts/plot_workspace.py        #             reachable workspace, coloured by manipulability
 ```
 
@@ -336,6 +337,45 @@ What the second arm says:
 - **Wear is nearly invisible on this arm** (24% detected): doubling a dry friction of 0.3–0.6 N·m adds less than the torque noise. Actuator degradation stays near 60%, as on the UR5e. Diagnosis names the fault 89% of the time.
 - **Calibration transfer is imperfect:** the threshold fixed on calibration arms gives 1.8% false alarms on the test arms, against the 1% target (0.3% on the UR5e). Comparisons use the matched operating point, which is unaffected, but a deployment would need a larger calibration fleet or a margin.
 
+## 11 · Strict false-alarm budgets
+
+A 1% false-alarm rate per 6 s run is about **6 false alarms per hour of motion**, too many for a production cell. `--strict` reruns §9 and §10 with **6,000 fault-free test arms per robot** (10 hours of simulated motion, on a fresh, disjoint seed range; training, calibration and models unchanged). Detection is then measured at matched budgets of 1%, 0.3% and **0.1% per run, about one false alarm per 1.7 hours of motion**, with bootstrap 95% CIs. Every arm's score is saved (`results/*_strict_runs.npz`), so any other budget can be recomputed without rerunning.
+
+**UR5e, detection at 0.1% false alarms per run**
+
+| Detector | Collision | Payload | Wear | Actuator |
+|---|---|---|---|---|
+| Momentum observer | 98% [96, 100] | 92% [89, 95] | 82% [78, 85] | 48% [44, 54] |
+| Inverse-dynamics residual | 98% [97, 100] | 94% [91, 96] | 80% [76, 84] | 45% [40, 50] |
+| Learned observer (GBM), Kalman | 100% [99, 100] | 93% [90, 96] | 63% [58, 68] | 45% [40, 50] |
+| **Fused + Kalman** | 100% [99, 100] | 96% [95, 98] | 80% [76, 84] | 52% [47, 57] |
+| LSTM observer residual (Lim et al. style) | 98% [95, 99] | 55% [45, 64] | 6% [2, 12] | 17% [13, 23] |
+| Black-box learned dynamics | 99% [98, 100] | 66% [58, 71] | 24% [15, 29] | 22% [17, 26] |
+| CollisionNet-style CNN, all faults | 69% [65, 75] | 69% [64, 76] | 2% [0, 4] | 9% [6, 12] |
+| Isolation Forest | 2% [0, 3] | 0% [0, 1] | 0% [0, 0] | 0% [0, 1] |
+
+**Franka Panda, detection at 0.1% false alarms per run**
+
+| Detector | Collision | Payload | Wear | Actuator |
+|---|---|---|---|---|
+| Momentum observer | 100% [100, 100] | 100% [99, 100] | 18% [14, 23] | 51% [46, 56] |
+| Inverse-dynamics residual | 100% [100, 100] | 99% [98, 100] | 0% [0, 1] | 47% [42, 54] |
+| Learned observer (GBM), Kalman | 100% [100, 100] | 98% [97, 100] | 28% [24, 33] | 55% [49, 61] |
+| **Fused + Kalman** | 100% [100, 100] | 99% [98, 100] | 23% [19, 28] | 51% [46, 59] |
+| LSTM observer residual (Lim et al. style) | 100% [100, 100] | 98% [97, 100] | 4% [2, 6] | 48% [43, 54] |
+| Black-box learned dynamics | 90% [88, 94] | 9% [6, 12] | 0% [0, 1] | 5% [3, 7] |
+| CollisionNet-style CNN, all faults | 87% [83, 90] | 83% [78, 87] | 0% [0, 1] | 30% [25, 35] |
+| Isolation Forest | 5% [3, 8] | 0% [0, 1] | 0% [0, 0] | 0% [0, 0] |
+
+<sub>Each robot: 6,000 fault-free and 1,600 faulty held-out test arms. With 6,000 fault-free arms the 0.1% threshold rests on 6 exceedances, so the CIs are wider than at 1%.</sub>
+
+What stricter budgets show:
+
+- **Physics-based detection holds up.** At about one false alarm per 1.7 hours, the fused detector still catches every collision on both robots, and 96% (UR5e) and 99% (Panda) of unexpected payloads.
+- **Learning-only detectors fall apart.** On the UR5e the LSTM observer residual's wear detection goes 27% → 13% → 6% from 1% to 0.1%, and CollisionNet catches 69% of collisions. On the Panda the black-box model catches 9% of payloads. Their heavy-tailed errors on normal arms set the threshold, and stricter budgets expose that.
+- **Fusion earns its place at strict budgets.** On the UR5e the learned observer alone loses wear detection as the budget tightens (73% → 66% → 63%); the fused detector holds it (85% → 82% → 80%).
+- **The weak spots stay weak.** Actuator degradation is about 50% on both robots, and wear on the Panda is about 25%. These need a different signal (motor current models, longer time windows), not a better threshold.
+
 ---
 
 ## Repository layout
@@ -384,5 +424,6 @@ examples/    sample sketch and generated RAPID programs
 - [x] Published learned baseline (CollisionNet-style CNN, supervised) on the same arms; calibration/test seed overlap fixed
 - [x] Second geometry: the 7-DOF Franka Panda in MuJoCo (§10)
 - [x] Closest published learned-residual method (LSTM on the observer, after Lim et al. 2021) as a baseline on both robots
+- [x] Strict false-alarm budgets (down to 0.1% per run, ~0.6 per hour) on 6,000 fault-free arms per robot (§11)
 - [ ] Real-robot logs
 - [ ] Run the generated RAPID modules on a RobotStudio virtual controller

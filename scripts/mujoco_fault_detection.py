@@ -4,6 +4,7 @@
     python scripts/mujoco_fault_detection.py --small      # ~5 min, 5x fewer arms
     python scripts/mujoco_fault_detection.py --plot-only  # redraw the figure from the saved JSON
     python scripts/mujoco_fault_detection.py --robot panda  # same study on the 7-DOF Franka Panda
+    python scripts/mujoco_fault_detection.py --strict      # 6,000 fault-free test arms: matched budgets down to 0.1%
 
 Same detectors and protocol as scripts/fault_detection.py (scales on one held-out set of arms,
 thresholds on another, 1% false-alarm target, fusion tuned on calibration arms), but the plant is
@@ -54,7 +55,7 @@ warnings.filterwarnings("ignore")
 
 from ml.fault_detection import (DT, FAULTS, LearnedResidual, debounce, diagnosis_features, kalman_velocity,  # noqa: E402
                                 momentum_observer, naive_residual, residual_features, score_series)
-from ml.mujoco_fleet import ROBOTS, MujocoDynamics, simulate_ur_fleet  # noqa: E402
+from ml.mujoco_fleet import ROBOTS, T_RUN, MujocoDynamics, simulate_ur_fleet  # noqa: E402
 from ml import collisionnet as cn  # noqa: E402
 from ml import observer_lstm as olstm  # noqa: E402
 
@@ -63,17 +64,22 @@ BOOT = 1000
 CHUNK = 200
 ROBOT = ROBOTS[sys.argv[sys.argv.index("--robot") + 1] if "--robot" in sys.argv else "ur5e"]
 D = ROBOT.dof
-STEM = "mujoco_fault_detection" + ("" if ROBOT.name == "ur5e" else f"_{ROBOT.name}")
+STRICT = "--strict" in sys.argv
+STEM = "mujoco_fault_detection" + ("" if ROBOT.name == "ur5e" else f"_{ROBOT.name}") + ("_strict" if STRICT else "")
+BUDGETS = (0.01, 0.003, 0.001) if STRICT else (0.01,)   # false alarms per 6 s run; 0.001 = 0.6 per hour of motion
 OUT = ROOT / "results" / f"{STEM}.json"
 LABEL = {"ur5e": "UR5e", "panda": "Franka Panda"}[ROBOT.name]
-SCALE = 0.2 if "--small" in sys.argv else 1.0
+SCALE = (float(sys.argv[sys.argv.index("--scale") + 1]) if "--scale" in sys.argv
+         else 0.2 if "--small" in sys.argv else 1.0)
 SIZES = {k: max(8, int(v * SCALE)) for k, v in
          {"train_normal": 200, "val_normal": 200, "cal_normal": 400, "diag_per_fault": 60,
-          "test_normal": 1000, "test_per_fault": 400, "cn_train_per_fault": 160}.items()}
+          "test_normal": 6000 if STRICT else 1000, "test_per_fault": 400, "cn_train_per_fault": 160}.items()}
 PHYS = ["naive", "observer", "learned", "naive_kf", "observer_kf", "learned_kf"]
 BASELINES = ["blackbox", "iforest"] + (["collisionnet", "collisionnet_all", "lstm_kf"] if cn.torch is not None else [])
 # Chunk seeds per set (each chunk adds k = 0, 200, ...; unit parameters use seed + 10,000). Ranges are disjoint.
-SEED = {"tune": 900, "train": 1000, "val": 2000, "diag": 3000, "test": 4000, "cn_train": 8000, "cal": 20000}
+SEED = {"tune": 900, "train": 1000, "val": 2000, "diag": 3000, "test": 200_000 if STRICT else 4000, "cn_train": 8000,
+        "cal": 20000}
+assert SIZES["test_normal"] + 4 * SIZES["test_per_fault"] < 10_000     # no chunk seed reaches its own set's unit seeds
 
 
 def _seeds_used():
@@ -266,7 +272,9 @@ def run_benchmark():
     results = {"robot": ROBOT.name,
                "plant": f"MuJoCo {LABEL} (Menagerie), per-unit damping/friction/armature/mass/payload variation",
                "sizes": SIZES, "kalman_sigma_a": sigma_a.tolist(), "false_alarm_target": FA, "bootstrap": BOOT,
-               "detectors": {}}
+               "budgets_per_run": list(BUDGETS), "run_seconds": T_RUN, "detectors": {}}
+    np.savez_compressed(ROOT / "results" / f"{STEM}_runs.npz", fault=fault.astype(str), onset=onset,
+                        **{f"{d}__max": T[d]["max"] for d in T}, **{f"{d}__first": T[d]["first"] for d in T})
     for d in T:
         run_max, first = T[d]["max"], T[d]["first"]
         hit = first >= 0
@@ -283,6 +291,14 @@ def run_benchmark():
             row["matched_1pct"][f] = float((pos > thr_m).mean())
             row["matched_1pct_ci95"][f] = ci([(pos[bi] > np.quantile(neg[bn], 1 - FA)).mean()
                                               for bi, bn in zip(boot[f], boot["none"])])
+        if STRICT:   # matched detection at stricter false-alarm budgets, thresholds from the fault-free test arms
+            row["matched"] = {}
+            for b in BUDGETS:
+                thr_b = np.quantile(neg, 1 - b)
+                row["matched"][str(b)] = {f: {"rate": float((run_max[fault == f] > thr_b).mean()),
+                                              "ci95": ci([(run_max[fault == f][bi] > np.quantile(neg[bn], 1 - b)).mean()
+                                                          for bi, bn in zip(boot[f], boot["none"])])}
+                                          for f in FAULTS}
         allpos = run_max[~normal]
         aucs = []
         for b in range(300):
