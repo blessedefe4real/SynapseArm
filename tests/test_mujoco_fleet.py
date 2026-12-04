@@ -64,3 +64,33 @@ def test_units_slice_and_concat():
     u = URUnits.sample(5, np.random.default_rng(1))
     both = URUnits.concat([u[:2], u[2:]])
     assert np.allclose(both.damping, u.damping) and both.mass_scale.shape == (5, 7)
+
+
+# ----------------------------------------------------------------------------- second geometry: Franka Panda
+from ml.fault_detection import kalman_velocity, naive_residual  # noqa: E402
+from ml.mujoco_fleet import PANDA, ur_moves  # noqa: E402
+
+
+def test_panda_model_is_seven_dof_torque_driven():
+    m = load_model(PANDA)
+    assert m.nu == 0 and m.nv == 7 and m.body("payload").id > 0
+    assert np.allclose(m.jnt_range[3], [-3.0718, -0.0698])            # published joint-4 limits, radians
+    assert np.isclose(m.body_mass[m.body("payload").id], 0.5)
+
+
+def test_panda_moves_stay_inside_joint_limits():
+    m = load_model(PANDA)
+    q, _, _ = ur_moves(50, np.random.default_rng(0), robot=PANDA)
+    assert q.shape[-1] == 7
+    assert (q >= m.jnt_range[:, 0]).all() and (q <= m.jnt_range[:, 1]).all()
+
+
+def test_panda_fleet_and_detectors_run_on_seven_joints():
+    run = simulate_ur_fleet(3, ["none", "collision", "payload"], seed=7, t_run=4.0, robot=PANDA)
+    assert run.q.shape == (2000, 3, 7) and (np.abs(run.tau) <= PANDA.tau_max + 1.0).all()
+    pdyn = MujocoDynamics(robot=PANDA)
+    r = momentum_observer(kalman_velocity(run, 0.3), pdyn)
+    assert r.shape == run.q.shape and naive_residual(run, pdyn).shape == run.q.shape
+    on = (run.onset[1:] / DT).astype(int)
+    for n, i0 in zip((1, 2), on):          # each fault lifts the residual well above its own pre-fault level
+        assert np.abs(r[i0:, n]).max() > 3 * np.abs(r[100:i0, n]).max()

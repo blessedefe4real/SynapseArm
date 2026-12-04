@@ -223,24 +223,24 @@ def simulate_fleet(n_runs, faults=None, seed=0, dyn_nominal: ArmDynamics | None 
 
 # --------------------------------------------------------------------------- residuals
 def naive_residual(run: FleetRun, dyn: ArmDynamics):
-    steps, N, _ = run.q.shape
-    q, qd, qdd = (x.reshape(-1, 6) for x in (run.q, run.qd, run.qdd_des))
-    tau_id = dyn.rnea(q, qd, qdd, friction=False).reshape(steps, N, 6)
+    steps, N, nj = run.q.shape
+    q, qd, qdd = (x.reshape(-1, nj) for x in (run.q, run.qd, run.qdd_des))
+    tau_id = dyn.rnea(q, qd, qdd, friction=False).reshape(steps, N, nj)
     return run.tau - tau_id
 
 
 def momentum_observer(run: FleetRun, dyn: ArmDynamics, k=K_OBS):
     """r_dot = K (p_dot_measured_model - r): estimates tau_ext + unmodelled torques without qdd."""
-    steps, N, _ = run.q.shape
-    r = np.zeros((N, 6))
-    R = np.empty((steps, N, 6))
+    steps, N, nj = run.q.shape
+    r = np.zeros((N, nj))
+    R = np.empty((steps, N, nj))
     M_prev = dyn.mass_matrix(run.q[0])
     p0 = np.einsum("nij,nj->ni", M_prev, run.qd[0])
-    integ = np.zeros((N, 6))
+    integ = np.zeros((N, nj))
     for i in range(steps):
         q, qd = run.q[i], run.qd[i]
         M = dyn.mass_matrix(q) if i else M_prev
-        Mdot_qd = np.einsum("nij,nj->ni", (M - M_prev) / DT, qd) if i else np.zeros((N, 6))
+        Mdot_qd = np.einsum("nij,nj->ni", (M - M_prev) / DT, qd) if i else np.zeros((N, nj))
         b = dyn.bias(q, qd, friction=False)
         integ += (run.tau[i] - b + Mdot_qd + r) * DT
         p = np.einsum("nij,nj->ni", M, qd)
@@ -277,16 +277,17 @@ class LearnedResidual:
         r_dot = np.gradient(runs_res, DT, axis=0)
         target = runs_res + r_dot / K_OBS
         X = runs_feats.reshape(-1, runs_feats.shape[-1])
-        Y = target.reshape(-1, 6)
+        nj = target.shape[-1]
+        Y = target.reshape(-1, nj)
         idx = np.random.default_rng(seed).choice(len(X), min(max_points, len(X)), replace=False)
         self.models = [HistGradientBoostingRegressor(max_iter=300, learning_rate=0.1, random_state=seed)
-                       .fit(X[idx], Y[idx, j]) for j in range(6)]
+                       .fit(X[idx], Y[idx, j]) for j in range(nj)]
         return self
 
     def predict(self, feats, filtered=True):
-        """feats: (steps, N, F). Returns predicted observer residual (steps, N, 6)."""
+        """feats: (steps, N, F). Returns predicted observer residual (steps, N, joints)."""
         X = feats.reshape(-1, feats.shape[-1])
-        raw = np.stack([m.predict(X) for m in self.models], -1).reshape(feats.shape[:-1] + (6,))
+        raw = np.stack([m.predict(X) for m in self.models], -1).reshape(feats.shape[:-1] + (len(self.models),))
         return observer_filter(raw) if filtered else raw
 
 
@@ -323,8 +324,8 @@ def kalman_velocity(run: FleetRun, sigma_a=SIGMA_A):
     fault), so a fault shows up through the measurements and is not explained away by the
     prediction."""
     from dataclasses import replace
-    sig = np.broadcast_to(np.asarray(sigma_a, float), (6,))
-    K = np.stack([kalman_gain(sa) for sa in sig])               # (6, 2, 2)
+    sig = np.broadcast_to(np.asarray(sigma_a, float), (run.q.shape[-1],))
+    K = np.stack([kalman_gain(sa) for sa in sig])               # (joints, 2, 2)
     k00, k01, k10, k11 = K[:, 0, 0], K[:, 0, 1], K[:, 1, 0], K[:, 1, 1]
     steps = run.q.shape[0]
     q_hat, v_hat = run.q[0].copy(), run.qd[0].copy()

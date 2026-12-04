@@ -22,6 +22,7 @@
 | **6-DOF dynamics + fault detection** | Batched Newton–Euler dynamics; momentum observer fused with a learned model of normal behaviour | **100%** of collisions caught in **40 ms** at ≤1% false alarms (AUC 0.978); faulty joint located **96%** of the time |
 | **6-DOF learned control** | Feed-forward learned from one 10 s excitation run, then ES tunes all 12 servo gains | Tool error **2.13 → 0.066 mm (32×)** on unseen arms and trajectories, with **42% less** torque chatter |
 | **Independent validation** | Fault detection rerun on ~4,300 MuJoCo-simulated UR5e arms (published model, unknown per-unit variation), against physics-free and supervised deep-learning baselines | Physics + learning AUC **0.956**, vs **0.91** for a black-box learned model and **0.80** for a CollisionNet-style CNN trained on labelled faults (paired bootstrap, significant); every collision caught at 1% false alarms |
+| **Second geometry** | Same study on ~4,300 simulated 7-DOF Franka Panda arms | Physics-based detection again beats every learning-only method (+0.08 AUC over the best); the learned layer adds little on this low-friction arm |
 
 Everything is reproducible from a script, benchmarked on **held-out** data, and covered by unit tests. The tests check the robotics against hand-derived closed forms, and the ML against known answers.
 
@@ -72,6 +73,7 @@ python scripts/train_dexterity_map.py   # ~4 min      learned dexterity map + pl
 python scripts/fault_detection.py       # ~40 min     fleet simulation, fault detection + diagnosis
 python scripts/arm_learning.py          # ~8 min      6-DOF learned feed-forward + ES gain tuning
 python scripts/mujoco_fault_detection.py  # ~1 h, 2 cores: independent validation on MuJoCo UR5e arms (CollisionNet baselines need PyTorch CPU)
+python scripts/mujoco_fault_detection.py --robot panda  # ~1 h: the same study on the 7-DOF Franka Panda
 python scripts/plot_workspace.py        #             reachable workspace, coloured by manipulability
 ```
 
@@ -293,10 +295,41 @@ What the independent plant says:
 
 - **Physics is what makes the detector work, even against supervised deep learning.** The CollisionNet-style network does what it was built for: it catches 83% of collisions at 1% false alarms, against 100% here, with a median delay of 60 ms against 43 ms. It misses the slow faults (2% of wear, 2% of actuator). Trained on labelled examples of every fault type it reaches AUC 0.80 against 0.956, although this detector never sees a fault during training. Learning "normal" from raw signals across arms that all differ needs far more data than learning only what the physics leaves unexplained. The black-box learned model reaches AUC 0.91. It catches collisions, but only 38% of wear and 31% of actuator faults: it learns "normal torque for this state" well enough to see a hit, not a slow change. Isolation Forest on raw signals is at chance (AUC 0.50), because faults are swamped by the normal variety of motion. Physics plus learning beats both by a wide, significant margin.
 - **Among the physics-based detectors, the significant gain comes from learning the fleet's normal behaviour on top of the physics.** The fused detector beats the plain momentum observer by +0.016 [+0.010, +0.022] AUC and the ID residual by +0.015 [+0.010, +0.019], intervals clear of zero. Against the learned observer alone it's a statistical tie (−0.001 [−0.008, +0.005]), so fusion's value is in the fault mix, not the AUC: it catches 88% of wear against 80% for the learned observer alone.
-- **The Kalman filter adds nothing on this arm, as the physics predicts.** It helps where the noise floor K·M(q)·σ is high: the heavy ABB-class arm, with large base-joint inertia. The UR5e's predicted floor on joints 1–2 is 0.12–0.3 N·m, against 3.3–3.4 N·m, so the filter's gain is nil here (+0.000 [−0.002, +0.003]). The defensible claim is "velocity estimation matters for heavy arms".
+- **The Kalman filter adds nothing on this arm, as the physics predicts.** It helps where the noise floor K·M(q)·σ is high: the heavy ABB-class arm, with large base-joint inertia. The UR5e's predicted floor on joints 1–2 is 0.12–0.3 N·m, against 3.3–3.4 N·m, so the filter's gain is nil here (+0.000 [−0.002, +0.003]). The defensible claim on this arm alone was "velocity estimation matters for heavy arms"; the Panda (§10) narrows it.
 - **Actuator degradation stays the hardest class,** because a weakened motor on a lightly loaded joint barely changes the torque balance. Diagnosis names the fault 85% of the time.
 
-Still needed for publication: logs from a real arm, and a second robot geometry.
+Still needed for publication: logs from a real arm. A second geometry follows in §10.
+
+## 10 · Second geometry: Franka Panda in MuJoCo
+
+Does the result transfer to a very different arm? `--robot panda` reruns §9 unchanged on the **7-DOF Franka Emika Panda** from MuJoCo Menagerie: published inertial parameters, vendored as a dynamics-only model in `third_party/panda` (Apache-2.0, changes listed in the file header). The Panda is light (18 kg), has a redundant seventh joint, torque limits of 87 and 12 N·m, and far lower joint friction than the UR5e. The arms vary per unit exactly as in §9. The detectors, protocol, seeds and set sizes are identical, and so are the baselines, which are retrained on Panda data. The refactor is checked to reproduce the UR5e simulation bit for bit.
+
+| Detector, Franka Panda in MuJoCo | Collision | Payload | Wear | Actuator | AUC [95% CI] |
+|---|---|---|---|---|---|
+| Isolation Forest on raw signals (no physics) | 14% [9%, 18%] | 1% [0%, 3%] | 0% [0%, 2%] | 2% [0%, 3%] | 0.492 [0.469, 0.516] |
+| Black-box learned inverse dynamics (no physics) | 98% [94%, 99%] | 32% [19%, 41%] | 2% [0%, 2%] | 13% [8%, 17%] | 0.761 [0.744, 0.779] |
+| CollisionNet-style CNN, collisions (no physics) | 99% [98%, 100%] | 71% [66%, 76%] | 1% [0%, 3%] | 31% [26%, 36%] | 0.780 [0.766, 0.798] |
+| CollisionNet-style CNN, all faults (no physics) | 94% [90%, 96%] | 93% [88%, 96%] | 5% [2%, 7%] | 36% [30%, 41%] | 0.828 [0.811, 0.843] |
+| Inverse-dynamics residual | 100% [100%, 100%] | 100% [100%, 100%] | 4% [2%, 7%] | 55% [50%, 60%] | 0.882 [0.870, 0.894] |
+| Momentum observer (rigid-body model) | 100% [100%, 100%] | 100% [100%, 100%] | 22% [18%, 29%] | 61% [56%, 66%] | 0.898 [0.888, 0.909] |
+| Learned observer | 100% [100%, 100%] | 100% [99%, 100%] | 18% [11%, 22%] | 59% [51%, 64%] | 0.877 [0.864, 0.889] |
+| Learned observer, Kalman velocity | 100% [100%, 100%] | 100% [99%, 100%] | 28% [24%, 34%] | 68% [61%, 73%] | 0.899 [0.889, 0.910] |
+| Fused (fleet model) | 100% [100%, 100%] | 100% [100%, 100%] | 15% [10%, 21%] | 57% [52%, 64%] | 0.888 [0.876, 0.900] |
+| **Fused + Kalman velocity** | 100% [100%, 100%] | 100% [100%, 100%] | 24% [19%, 28%] | 61% [56%, 67%] | 0.904 [0.893, 0.916] |
+
+<sub>Detection at a matched 1% false-alarm rate on 2,600 held-out test arms. AUC is threshold-free.</sub>
+
+![MuJoCo Panda validation](results/mujoco_fault_detection_panda.png)
+
+**Paired ΔAUC, fused + Kalman minus each alternative:** observer +0.006 [-0.004, +0.015], learned observer (Kalman) +0.006 [-0.000, +0.012], ID residual +0.022 [+0.017, +0.027], fused without Kalman +0.016 [+0.010, +0.024], CollisionNet (all faults) +0.076 [+0.062, +0.092], CollisionNet (collisions) +0.123 [+0.105, +0.143], black-box dynamics +0.143 [+0.127, +0.160], Isolation Forest +0.413 [+0.388, +0.439].
+
+What the second arm says:
+
+- **Physics beats every learning-only detector again, by a wide margin.** The best of them, CollisionNet trained on labelled examples of every fault, is +0.076 [+0.062, +0.092] AUC behind. CollisionNet does well on collisions here (99% caught), but not on slow faults.
+- **The learned layer adds little on this arm.** Against the plain observer the fused detector is +0.006 [-0.004, +0.015], not significant; on the UR5e it was +0.016, significant. That is what the method predicts: the learned model covers what the rigid-body model leaves out, mostly friction, and the Panda has little friction to leave out. The honest general claim is "physics first; learning pays where unmodelled torques are large".
+- **Velocity filtering matters on the Panda,** which narrows §9's "heavy arms only" claim. Without the Kalman filter the learned and fused detectors fall *below* the plain observer, because the learned model's prediction amplifies velocity noise. Filtering gains the fused detector +0.016 [+0.010, +0.024] AUC. The mechanism is a hypothesis, not yet tested.
+- **Wear is nearly invisible on this arm** (24% detected): doubling a dry friction of 0.3–0.6 N·m adds less than the torque noise. Actuator degradation stays near 60%, as on the UR5e. Diagnosis names the fault 89% of the time.
+- **Calibration transfer is imperfect:** the threshold fixed on calibration arms gives 1.8% false alarms on the test arms, against the 1% target (0.3% on the UR5e). Comparisons use the matched operating point, which is unaffected, but a deployment would need a larger calibration fleet or a margin.
 
 ---
 
@@ -305,7 +338,7 @@ Still needed for publication: logs from a real arm, and a second robot geometry.
 ```
 robotics/    kinematics.py (D-H, FK, Jacobian, DLS IK, analytic wrist-centre IK), workspace.py, control.py
 robotics/    dynamics.py (batched recursive Newton–Euler, armature, friction)
-third_party/ ur5e/: dynamics-only UR5e model from MuJoCo Menagerie (BSD), for the independent validation
+third_party/ ur5e/, panda/: dynamics-only UR5e (BSD) and Franka Panda (Apache-2.0) models from MuJoCo Menagerie, for the independent validation
 ml/          neural_ik.py · bayes_opt.py · controller_tuning.py · rl_policy.py · gp_dynamics.py
              dexterity.py · fault_detection.py · arm_learning.py · mujoco_fleet.py · collisionnet.py
 pathgen/     llm.py · sources.py · optimize.py · reach.py · rapid.py · pipeline.py
@@ -344,5 +377,6 @@ examples/    sample sketch and generated RAPID programs
 - [x] Independent validation of fault detection on MuJoCo UR5e arms, with bootstrap confidence intervals
 - [x] Larger MuJoCo fleet with physics-free baselines and paired significance tests
 - [x] Published learned baseline (CollisionNet-style CNN, supervised) on the same arms; calibration/test seed overlap fixed
-- [ ] Real-robot logs and a second robot geometry
+- [x] Second geometry: the 7-DOF Franka Panda in MuJoCo (§10)
+- [ ] Real-robot logs
 - [ ] Run the generated RAPID modules on a RobotStudio virtual controller

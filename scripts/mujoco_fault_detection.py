@@ -3,6 +3,7 @@
     python scripts/mujoco_fault_detection.py              # ~30 min on CPU (3,600 simulated arms)
     python scripts/mujoco_fault_detection.py --small      # ~5 min, 5x fewer arms
     python scripts/mujoco_fault_detection.py --plot-only  # redraw the figure from the saved JSON
+    python scripts/mujoco_fault_detection.py --robot panda  # same study on the 7-DOF Franka Panda
 
 Same detectors and protocol as scripts/fault_detection.py (scales on one held-out set of arms,
 thresholds on another, 1% false-alarm target, fusion tuned on calibration arms), but the plant is
@@ -48,13 +49,17 @@ warnings.filterwarnings("ignore")
 
 from ml.fault_detection import (DT, FAULTS, LearnedResidual, debounce, diagnosis_features, kalman_velocity,  # noqa: E402
                                 momentum_observer, naive_residual, residual_features, score_series)
-from ml.mujoco_fleet import MujocoDynamics, simulate_ur_fleet  # noqa: E402
+from ml.mujoco_fleet import ROBOTS, MujocoDynamics, simulate_ur_fleet  # noqa: E402
 from ml import collisionnet as cn  # noqa: E402
 
 FA = 0.01
 BOOT = 1000
 CHUNK = 200
-OUT = ROOT / "results" / "mujoco_fault_detection.json"
+ROBOT = ROBOTS[sys.argv[sys.argv.index("--robot") + 1] if "--robot" in sys.argv else "ur5e"]
+D = ROBOT.dof
+STEM = "mujoco_fault_detection" + ("" if ROBOT.name == "ur5e" else f"_{ROBOT.name}")
+OUT = ROOT / "results" / f"{STEM}.json"
+LABEL = {"ur5e": "UR5e", "panda": "Franka Panda"}[ROBOT.name]
 SCALE = 0.2 if "--small" in sys.argv else 1.0
 SIZES = {k: max(8, int(v * SCALE)) for k, v in
          {"train_normal": 200, "val_normal": 200, "cal_normal": 400, "diag_per_fault": 60,
@@ -85,7 +90,7 @@ FUSIONS = {"fused": ("learned", "naive"), "fused_kf": ("learned_kf", "naive_kf")
 def chunks(labels, seed):
     """Simulate a labelled set in chunks of arms (each chunk its own seed)."""
     for k in range(0, len(labels), CHUNK):
-        yield simulate_ur_fleet(len(labels[k:k + CHUNK]), labels[k:k + CHUNK], seed=seed + k)
+        yield simulate_ur_fleet(len(labels[k:k + CHUNK]), labels[k:k + CHUNK], seed=seed + k, robot=ROBOT)
 
 
 def bb_features(run):
@@ -98,10 +103,10 @@ def if_features(run):
 
 def run_benchmark():
     t0 = time.time()
-    dyn = MujocoDynamics()
+    dyn = MujocoDynamics(robot=ROBOT)
 
     # -------------------------------------------------------------- Kalman filter tuned for this arm
-    tune = simulate_ur_fleet(16, seed=SEED["tune"])
+    tune = simulate_ur_fleet(16, seed=SEED["tune"], robot=ROBOT)
     grid = [0.03, 0.1, 0.3, 1.0, 3.0]
     rmse = np.array([np.sqrt(((kalman_velocity(tune, s).qd - tune.qd_true)[100:] ** 2).mean((0, 1))) for s in grid])
     sigma_a = np.array(grid)[rmse.argmin(0)]
@@ -109,16 +114,16 @@ def run_benchmark():
     print(f"Kalman sigma_a {sigma_a}")
 
     # -------------------------------------------------------------- fit learned models on fault-free arms
-    train = simulate_ur_fleet(SIZES["train_normal"], seed=SEED["train"])
+    train = simulate_ur_fleet(SIZES["train_normal"], seed=SEED["train"], robot=ROBOT)
     train_kf = kf(train)
     learned = LearnedResidual().fit(residual_features(train), momentum_observer(train, dyn))
     learned_kf = LearnedResidual().fit(residual_features(train_kf), momentum_observer(train_kf, dyn))
     rng = np.random.default_rng(0)
-    X, Y = bb_features(train)[100:].reshape(-1, 24), train.tau[100:].reshape(-1, 6)
+    X, Y = bb_features(train)[100:].reshape(-1, 4 * D), train.tau[100:].reshape(-1, D)
     idx = rng.choice(len(X), min(300_000, len(X)), replace=False)
     blackbox = [HistGradientBoostingRegressor(max_iter=400, learning_rate=0.1, random_state=0).fit(X[idx], Y[idx, j])
-                for j in range(6)]
-    Xi = if_features(train)[100:].reshape(-1, 24)
+                for j in range(D)]
+    Xi = if_features(train)[100:].reshape(-1, 4 * D)
     mu, sd = Xi.mean(0), Xi.std(0) + 1e-9
     iforest = IsolationForest(n_estimators=200, max_samples=4096, random_state=0).fit(
         ((Xi - mu) / sd)[rng.choice(len(Xi), min(200_000, len(Xi)), replace=False)])
@@ -145,9 +150,9 @@ def run_benchmark():
         r["learned"] = r["observer"] - learned.predict(residual_features(run))
         r["learned_kf"] = r["observer_kf"] - learned_kf.predict(residual_features(k))
         f = bb_features(run)
-        pred = np.stack([m.predict(f.reshape(-1, 24)) for m in blackbox], -1).reshape(run.tau.shape)
+        pred = np.stack([m.predict(f.reshape(-1, 4 * D)) for m in blackbox], -1).reshape(run.tau.shape)
         r["blackbox"] = run.tau - pred
-        a = -iforest.score_samples(((if_features(run) - mu) / sd).reshape(-1, 24)).reshape(run.tau.shape[:2])
+        a = -iforest.score_samples(((if_features(run) - mu) / sd).reshape(-1, 4 * D)).reshape(run.tau.shape[:2])
         kern = np.ones(13) / 13                                                          # 25 ms moving average
         a = np.apply_along_axis(lambda v: np.convolve(v, kern, mode="same"), 0, a)
         r["iforest"] = (a - np.median(a))[..., None]
@@ -244,7 +249,8 @@ def run_benchmark():
     def ci(v):
         return [float(np.percentile(v, 2.5)), float(np.percentile(v, 97.5))]
 
-    results = {"plant": "MuJoCo UR5e (Menagerie), per-unit damping/friction/armature/mass/payload variation",
+    results = {"robot": ROBOT.name,
+               "plant": f"MuJoCo {LABEL} (Menagerie), per-unit damping/friction/armature/mass/payload variation",
                "sizes": SIZES, "kalman_sigma_a": sigma_a.tolist(), "false_alarm_target": FA, "bootstrap": BOOT,
                "detectors": {}}
     for d in T:
@@ -288,9 +294,10 @@ def run_benchmark():
     results["diagnosis"] = {"accuracy": float((preds[fm] == fault[fm]).mean()), "labels": list(FAULTS),
                             "confusion_matrix": confusion_matrix(fault[fm], preds[fm].astype(str),
                                                                  labels=list(FAULTS)).tolist()}
-    own = json.loads((ROOT / "results" / "fault_detection.json").read_text())["detectors"]
-    results["own_simulator_reference"] = {d: {"auc": own[d]["auc"], "matched_1pct": own[d]["matched_1pct"]}
-                                          for d in ("naive", "observer", "learned", "fused", "fused_kf") if d in own}
+    if ROBOT.name == "ur5e":
+        own = json.loads((ROOT / "results" / "fault_detection.json").read_text())["detectors"]
+        results["own_simulator_reference"] = {d: {"auc": own[d]["auc"], "matched_1pct": own[d]["matched_1pct"]}
+                                              for d in ("naive", "observer", "learned", "fused", "fused_kf") if d in own}
     OUT.write_text(json.dumps(results, indent=2))
     print(f"total {time.time() - t0:.0f} s")
     for d, r in results["detectors"].items():
@@ -327,7 +334,7 @@ for k, (d, col, lab) in enumerate(SHOW):
               yerr=[v - lo, hi - v], error_kw={"ecolor": INK2, "lw": 1, "capsize": 2})
 ax[0].set_xticks(xx, FAULTS)
 n_test = results.get("sizes", {}).get("test_normal", "?")
-ax[0].set(title=f"MuJoCo UR5e fleet: detection at matched 1% false alarms", ylabel="faults detected (95% CI)",
+ax[0].set(title=f"MuJoCo {LABEL} fleet: detection at matched 1% false alarms", ylabel="faults detected (95% CI)",
           ylim=(0, 1.38))
 ax[0].set_yticks([0, 0.2, 0.4, 0.6, 0.8, 1.0])
 ax[0].yaxis.set_major_formatter(matplotlib.ticker.PercentFormatter(1.0))
@@ -342,21 +349,24 @@ for d, lab in (("collisionnet_all", "CollisionNet\n(all faults)"), ("collisionne
         names.insert(2, d)
         labels.insert(2, lab)
 yy = np.arange(len(names))
-own_auc = [results["own_simulator_reference"].get(d, {}).get("auc", np.nan) for d in names]
+own_auc = [results.get("own_simulator_reference", {}).get(d, {}).get("auc", np.nan) for d in names]
 mj = [results["detectors"][d] for d in names]
-XMIN, XMAX = 0.885, 0.985
+_shown = [r for r in mj if r["auc"] >= 0.85]
+XMIN = min(0.885, min(r["auc_ci95"][0] for r in _shown) - 0.01)
+XMAX = max(0.985, max(r["auc_ci95"][1] for r in _shown) + 0.007, np.nanmax(own_auc + [0]) + 0.007)
 on = np.array([r["auc"] >= XMIN for r in mj])
 ax[1].hlines(yy[on], [r["auc_ci95"][0] for r, o in zip(mj, on) if o], [r["auc_ci95"][1] for r, o in zip(mj, on) if o],
              color=BLUE, lw=2, alpha=0.5)
-ax[1].plot([r["auc"] for r, o in zip(mj, on) if o], yy[on], "o", color=BLUE, ms=7, label="MuJoCo UR5e (95% CI)")
+ax[1].plot([r["auc"] for r, o in zip(mj, on) if o], yy[on], "o", color=BLUE, ms=7, label=f"MuJoCo {LABEL} (95% CI)")
 for y_, r, o in zip(yy, mj, on):
     if not o:   # far below the axis: show the value at the edge instead of squashing the scale
         ax[1].annotate(f"◀ {r['auc']:.2f} (off scale)", (XMIN + 0.001, y_), va="center", fontsize=8, color=BLUE)
-ax[1].plot(own_auc, yy, "D", color=GRAY, ms=6, mfc=BG, mew=1.8, label="own simulator")
+if not np.all(np.isnan(own_auc)):
+    ax[1].plot(own_auc, yy, "D", color=GRAY, ms=6, mfc=BG, mew=1.8, label="own simulator")
 ax[1].set_yticks(yy, labels, fontsize=9)
 ax[1].set_ylim(len(names) - 0.5, -1.6)
 ax[1].set(title="Separation of faulty and normal arms", xlabel="AUC", xlim=(XMIN, XMAX))
 ax[1].legend(frameon=False, fontsize=8, loc="upper center", ncol=2)
 ax[1].grid(axis="x", color=GRID)
 fig.tight_layout()
-fig.savefig(ROOT / "results" / "mujoco_fault_detection.png", dpi=140)
+fig.savefig(ROOT / "results" / f"{STEM}.png", dpi=140)
