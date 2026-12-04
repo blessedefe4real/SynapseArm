@@ -1,0 +1,14 @@
+# Exact versions used for the published results (Python 3.13.18, Linux x86-64, CPU only).
+# pip install -r requirements-lock.txt --extra-index-url https://download.pytorch.org/whl/cpu
+# requirements.txt has the looser ranges for everyday use.
+numpy==2.5.3
+scipy==1.18.1
+matplotlib==3.11.2
+scikit-learn==1.9.1
+joblib==1.6.0
+opencv-python-headless==5.0.0.93
+scikit-image==0.26.0
+pytest==9.1.1
+mujoco==4.1.0
+torch==2.15.0+cpu
+threadpoolctl==3.7.0

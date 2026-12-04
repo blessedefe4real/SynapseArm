@@ -56,7 +56,7 @@ flowchart LR
 
 ```bash
 pip install -r requirements.txt
-pytest                                                  # 102 tests, ~5 min
+pytest                                                  # 110 tests, ~5 min
 
 python scripts/draw.py "draw a 7-pointed star 60 mm"    # -> results/drawing.{mod,png,json}
 python scripts/draw.py "write 'Hello robot' 25 mm"
@@ -77,6 +77,8 @@ python scripts/mujoco_fault_detection.py --robot panda  # ~1 h: the same study o
 python scripts/mujoco_fault_detection.py --strict [--robot panda]  # ~2 h each: 6,000 fault-free test arms, budgets down to 0.1% per run
 python scripts/plot_workspace.py        #             reachable workspace, coloured by manipulability
 ```
+
+**Reproducing the published results.** `pip install -r requirements-lock.txt --extra-index-url https://download.pytorch.org/whl/cpu` installs the exact versions used. Then `scripts/reproduce.sh quick` (~6 min) runs the tests and redraws every fault-detection figure from the saved results; `scripts/reproduce.sh paper` (~6–7 h on 2 cores) recomputes every number in §9–11 from scratch. Seeds are fixed, and reruns have reproduced every detector's AUC exactly. Release [v1.0.0](https://github.com/blessedefe4real/SynapseArm/releases/tag/v1.0.0) is the version these results come from; `CITATION.cff` says how to cite it.
 
 ---
 
@@ -389,7 +391,7 @@ ml/          neural_ik.py · bayes_opt.py · controller_tuning.py · rl_policy.p
 pathgen/     llm.py · sources.py · optimize.py · reach.py · rapid.py · pipeline.py
 docs/        browser demo: index.html + core.js (JS port, tested against Python)
 scripts/     one entry point per experiment (all reproducible, fixed seeds)
-tests/       102 pytest tests (GitHub Actions on every push)
+tests/       110 pytest tests (GitHub Actions on every push)
 models/      neural IK, ES policy, dexterity map, fault residual + diagnosis models
 results/     benchmark JSON + figures
 examples/    sample sketch and generated RAPID programs
