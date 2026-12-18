@@ -2,7 +2,7 @@
 
 **A learning brain for a 6-DOF industrial arm.** It combines classical robotics (kinematics, computed-torque control, Routh–Hurwitz stability) with machine learning that makes the arm faster to solve, more robust to model error, and able to draw whatever you hand it.
 
-![tests](https://img.shields.io/badge/tests-110%20passing-2a78d6) ![python](https://img.shields.io/badge/python-3.11%2B-2a78d6) ![deps](https://img.shields.io/badge/stack-NumPy%20·%20SciPy%20·%20scikit--learn%20·%20OpenCV-8a8984)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25395092.svg)](https://doi.org/10.5281/zenodo.25395092) ![tests](https://img.shields.io/badge/tests-110%20passing-2a78d6) ![python](https://img.shields.io/badge/python-3.11%2B-2a78d6) ![deps](https://img.shields.io/badge/stack-NumPy%20·%20SciPy%20·%20scikit--learn%20·%20OpenCV-8a8984)
 
 **▶ [Try it live in your browser](https://blessedefe4real.github.io/SynapseArm/)**. Draw or stamp shapes and text, watch the arm replay the job in 3D, and copy the RAPID module. Source: [`docs/`](docs/).
 
