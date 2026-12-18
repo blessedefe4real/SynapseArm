@@ -4,7 +4,7 @@ title: "SynapseArm: physics-informed learning for industrial robot arms, with a 
 type: software
 authors:
   - family-names: Jegbefumwen
-    given-names: Blessed Efosa
+    given-names: Blessed
     affiliation: "Independent researcher"
     alias: blessedefe4real
 repository-code: "https://github.com/blessedefe4real/SynapseArm"
