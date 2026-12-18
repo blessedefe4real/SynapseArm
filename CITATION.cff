@@ -3,12 +3,15 @@ message: "If you use SynapseArm, please cite it as below."
 title: "SynapseArm: physics-informed learning for industrial robot arms, with a fleet-scale fault-detection benchmark"
 type: software
 authors:
-  - alias: blessedefe4real
+  - family-names: Jegbefumwen
+    given-names: Blessed Efosa
+    affiliation: "Independent researcher"
+    alias: blessedefe4real
 repository-code: "https://github.com/blessedefe4real/SynapseArm"
 url: "https://blessedefe4real.github.io/SynapseArm/"
 license: MIT
 version: 1.0.0
-date-released: 2026-12-04
+date-released: 2026-12-18
 keywords:
   - robotics
   - fault detection
